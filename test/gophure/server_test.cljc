@@ -1,7 +1,9 @@
 (ns gophure.server-test
   (:require [clojure.test :as t :refer [deftest is]]
+            [gophure.browser :as browser]
             [gophure.client :as client]
             [gophure.gopher :as gopher]
+            [gophure.impl.io :as gio]
             [gophure.server :as server]
             #?@(:clj  [[clojure.java.io :as io]]
                 :cljs [["fs" :as fs]
@@ -43,27 +45,42 @@
     (is (= "hi" search))
     (is (= \3 (:type (first (gopher/parse-menu escape)))))))
 
-(deftest serves-a-directory
+(defn- with-server
+  "Serve a fresh root, call (f port), and stop the server once f is done. On
+  Node, f may return a Promise and the test is async."
+  [f]
   (let [srv (server/start (make-root) {:port 0})]
-    #?(:clj
-       (try
-         (let [port (.getLocalPort srv)]
-           (check port (mapv #(String. ^bytes (client/fetch "localhost" port %) "UTF-8")
-                             requests)))
-         (finally (.close srv)))
-       :cljs
-       (t/async done
-         (.once srv "listening"
-                (fn []
-                  (let [port (.-port (.address srv))]
-                    (-> (js/Promise.all
-                         (clj->js (map #(client/fetch "localhost" port %) requests)))
-                        (.then #(check port (map str %)))
-                        (.catch #(is (nil? %)))
-                        (.finally #(do (.close srv) (done)))))))))))
+    #?(:clj  (try (f (.getLocalPort srv)) (finally (.close srv)))
+       :cljs (t/async done
+               (.once srv "listening"
+                      #(-> (gio/then nil (fn [_] (f (.-port (.address srv)))))
+                           (.catch (fn [e] (is (nil? e))))
+                           (.finally (fn [] (.close srv) (done)))))))))
 
-#?(:cljs
-   (defmethod t/report [::t/default :end-run-tests] [m]
-     (when-not (t/successful? m) (set! (.-exitCode js/process) 1))))
+(deftest serves-a-directory
+  (with-server
+    (fn [port]
+      (let [fetch #(client/fetch "localhost" port %)]
+        #?(:clj  (check port (mapv #(String. ^bytes (fetch %) "UTF-8") requests))
+           :cljs (.then (js/Promise.all (clj->js (map fetch requests)))
+                        #(check port (map str %))))))))
 
-#?(:cljs (set! *main-cli-fn* #(t/run-tests 'gophure.server-test)))
+(deftest browses-a-directory
+  (with-server
+    (fn [port]
+      (let [depth #(count (:history %))]
+        (-> (browser/step {:history []} (str "gopher://localhost:" port "/1/"))
+            (gio/then (fn [s]
+                       (is (= 1 (depth s)))
+                       (is (= ["blob" "hello.txt" "sub"] (map :display (peek (:history s)))))
+                       (browser/step s "2")))
+            (gio/then (fn [s]
+                       (is (= 1 (depth s)) "text does not change the menu")
+                       (browser/step s "3")))
+            (gio/then (fn [s]
+                       (is (= 2 (depth s)))
+                       (is (empty? (peek (:history s))))
+                       (browser/step s "b")))
+            (gio/then (fn [s]
+                       (is (= 1 (depth s)))
+                       (is (nil? (browser/step s "q"))))))))))

@@ -47,3 +47,8 @@
   [{:keys [host port type selector]}]
   (str "gopher://" host (when (not= port default-port) (str ":" port))
        (encode (str "/" type selector))))
+
+(defn text
+  "Drop the \".\" line that ends a text response, if the server sent one."
+  [s]
+  (str/replace s #"\r?\n\.\r?\n$" "\n"))
