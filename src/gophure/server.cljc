@@ -12,86 +12,162 @@
         (impl/text? path)                                    \0
         :else                                                \9))
 
-(defn- resolve-selector
-  "Map a selector to a path under root, or nil when it is missing or would
-  escape root (via .. or a symlink)."
-  [root selector]
-  (when-let [real (impl/real-path (str root "/" (str/replace selector #"^/+" "")))]
+(defn- inside
+  "The real path of p when it exists inside root (following .. and links),
+  else nil. Only such paths are entries of the hole."
+  [root p]
+  (when-let [real (impl/real-path p)]
     (when (or (= real root) (str/starts-with? real (str root "/")))
       real)))
 
-(defn- listing
-  "Menu lines for every visible entry in dir."
-  [root dir {:keys [host port]}]
-  (str/join
-   (for [name  (impl/list-dir dir)
-         :when (not (or (str/starts-with? name ".") (= "gophermap" name)))
-         :let  [path (str dir "/" name)]]
-     (gopher/menu-line {:type     (item-type path)
-                        :display  name
-                        :selector (subs path (count root))
-                        :host     host
-                        :port     port}))))
+(defn- resolve-selector [root selector]
+  (inside root (str root "/" (str/replace selector #"^/+" ""))))
+
+(defn- unlisted?
+  "Never shown in a generated listing, glob or search."
+  [path]
+  (let [name (peek (str/split path #"/"))]
+    (or (str/starts-with? name ".") (#{"gophermap" "gophertag"} name))))
+
+(defn- listed-children
+  "Paths of dir's listed children, sorted by name."
+  [root dir]
+  (for [name  (impl/list-dir dir)
+        :let  [path (str dir "/" name)]
+        :when (and (not (unlisted? path)) (inside root path))]
+    path))
+
+(defn- tag
+  "A directory's readable name from its gophertag, if it has one."
+  [root path]
+  (when (impl/dir? path)
+    (some-> (inside root (str path "/gophertag")) impl/read-text str/trim not-empty)))
+
+(defn- entry-line [root path type display {:keys [host port]}]
+  (gopher/menu-line {:type     type
+                     :display  display
+                     :selector (subs path (count root))
+                     :host     host
+                     :port     port}))
+
+(defn- listing [root dir opts]
+  (str/join (for [path (listed-children root dir)]
+              (entry-line root path (item-type path) (peek (str/split path #"/")) opts))))
+
+(defn- glob->regex [glob]
+  (re-pattern (str "^"
+                   (str/join (for [c glob]
+                               (case c
+                                 \* ".*"
+                                 \? "."
+                                 (if (str/includes? "\\^$.|+()[]{}" (str c))
+                                   (str "\\" c)
+                                   (str c)))))
+                   "$")))
+
+(defn- glob [root dir type pattern opts]
+  (let [re (glob->regex pattern)]
+    (str/join
+     (for [path  (listed-children root dir)
+           :let  [name (peek (str/split path #"/"))]
+           :when (re-matches re name)]
+       (entry-line root path
+                   (if (= \? type) (item-type path) type)
+                   (or (tag root path) name)
+                   opts)))))
 
 (defn- gophermap-line
-  "One gophermap line as a menu line. A line with a tab is an item,
-  `Tdisplay<TAB>selector<TAB>host<TAB>port`, where missing fields default to
-  this server and a relative selector is relative to `here`. Any other line
+  "One gophermap line as menu lines, following Bucktooth gophermaps.
+  `Tdisplay<TAB>selector<TAB>host<TAB>port` is an item: missing fields default
+  to this server and a relative selector is relative to `dir`. An item with
+  wildcards in its display and no selector is a glob. Any line without a tab
   is info text."
-  [here {:keys [host port]} line]
+  [root dir {:keys [host port] :as opts} line]
   (if-not (str/includes? line "\t")
     (gopher/menu-line {:type \i :display line :selector "" :host "error.host" :port 1})
-    (let [[display selector h p] (str/split (subs line 1) #"\t")
-          selector               (or selector display)
+    (let [type                   (first line)
+          [display selector h p] (str/split (subs line 1) #"\t")
           local?                 (str/blank? h)]
-      (gopher/menu-line
-       {:type     (first line)
-        :display  display
-        :selector (if (and local?
-                           (not (str/blank? selector))
-                           (not (str/starts-with? selector "/"))
-                           (not (str/starts-with? selector "URL:")))
-                    (str here "/" selector)
-                    selector)
-        :host     (if local? host h)
-        :port     (cond (not (str/blank? p)) p
-                        local?               port
-                        :else                gopher/default-port)}))))
+      (if (and local? (str/blank? selector) (re-find #"[*?]" display))
+        (glob root dir type display opts)
+        (let [selector (if (str/blank? selector) display selector)]
+          (gopher/menu-line
+           {:type     type
+            :display  display
+            :selector (if (and local?
+                               (not (str/starts-with? selector "/"))
+                               (not (str/starts-with? selector "URL:")))
+                        (str (subs dir (count root)) "/" selector)
+                        selector)
+            :host     (if local? host h)
+            :port     (cond (not (str/blank? p)) p
+                            local?               port
+                            :else                gopher/default-port)}))))))
 
 (defn- menu
-  "A directory's menu: its gophermap if it has one, else a listing. In a
-  gophermap, a \".\" line ends the menu and a \"*\" line inserts the listing."
+  "A directory's menu: its gophermap if it has one, else a listing."
   [root dir opts]
-  (str (if-let [gophermap (impl/real-path (str dir "/gophermap"))]
-         (str/join
-          (for [line  (str/split-lines (impl/read-text gophermap))
-                :while (not= "." line)]
-            (if (= "*" line)
-              (listing root dir opts)
-              (gophermap-line (subs dir (count root)) opts line))))
+  (str (if-let [gophermap (inside root (str dir "/gophermap"))]
+         (str/join (map #(gophermap-line root dir opts %)
+                        (str/split-lines (impl/read-text gophermap))))
          (listing root dir opts))
        ".\r\n"))
+
+(defn- search
+  "Everything listed under dir, at any depth, whose name holds every word."
+  [root dir words opts]
+  ;; ponytail: walks the disk on every search; keep an index of the hole if
+  ;; holes get large or searches get frequent.
+  (let [words   (map str/lower-case (str/split (str/trim words) #"\s+"))
+        matches (fn matches [dir seen]
+                  (mapcat (fn [path]
+                            (let [real (impl/real-path path)]
+                              (concat
+                               (when (every? #(str/includes? (str/lower-case (peek (str/split path #"/"))) %) words)
+                                 [path])
+                               (when (and (impl/dir? path) (not (seen real)))
+                                 (matches path (conj seen real))))))
+                          (listed-children root dir)))
+        found   (matches dir #{(impl/real-path dir)})]
+    (str (if (seq found)
+           (str/join (for [path found]
+                       (entry-line root path (item-type path) (subs path (inc (count dir))) opts)))
+           (gopher/menu-line {:type \i :display (str "No matches for: " (str/join " " words))
+                              :selector "" :host "error.host" :port 1}))
+         ".\r\n")))
 
 (defn- error [msg]
   (str (gopher/menu-line {:type \3 :display msg :selector "" :host "error.host" :port 1})
        ".\r\n"))
 
 (defn- respond
-  "What to send for a request line: a string, or {:file path}."
-  [root request opts]
-  ;; Anything after a tab is a search query; a directory has nothing to search.
-  (let [path (resolve-selector root (first (str/split request #"\t")))]
-    (cond (nil? path)       (error "Not found")
-          (impl/dir? path)  (menu root path opts)
-          :else             {:file path})))
+  "What to send for a request line: a string, or {:file path}. Search words
+  follow a tab; a directory answers them with a search, a document ignores them."
+  [root request {:keys [unlisted-entries-fetchable] :as opts}]
+  (let [[selector words] (str/split request #"\t" 2)
+        path             (resolve-selector root selector)]
+    ;; ponytail: unlisted-ness is judged by the real path's name, so a link to
+    ;; a dotfile counts as unlisted; judge by the requested name if that matters.
+    (cond (or (nil? path)
+              (and (unlisted? path) (not unlisted-entries-fetchable)))
+          (error "Not found")
+
+          (not (impl/dir? path))  {:file path}
+          (str/blank? words)      (menu root path opts)
+          :else                   (search root path words opts))))
 
 (defn start
   "Serve directory `root` over Gopher. `host` and `port` are what menus
-  advertise; port 0 picks a free port. Returns the server: .close it to stop.
-  On the JVM it is a ServerSocket, already listening. On Node it is a
-  net.Server: wait for its \"listening\" event before reading its port."
-  [root {:keys [host port] :or {host "localhost" port gopher/default-port}}]
+  advertise; port 0 picks a free port. `unlisted-entries-fetchable` (default
+  true) lets clients fetch dotfiles, gophermaps and gophertags by selector.
+  Returns the server: .close it to stop. On the JVM it is a ServerSocket,
+  already listening. On Node it is a net.Server: wait for its \"listening\"
+  event before reading its port."
+  [root {:keys [host port unlisted-entries-fetchable]
+         :or   {host "localhost" port gopher/default-port unlisted-entries-fetchable true}}]
   (let [root (or (impl/real-path (str root))
                  (throw (ex-info "No such directory" {:root root})))]
     (impl/listen port (fn [request bound-port]
-                        (respond root request {:host host :port bound-port})))))
+                        (respond root request {:host                       host
+                                               :port                       bound-port
+                                               :unlisted-entries-fetchable unlisted-entries-fetchable})))))
