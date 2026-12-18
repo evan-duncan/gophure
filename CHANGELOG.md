@@ -3,6 +3,7 @@ All notable changes to this project will be documented in this file. This change
 
 ## [Unreleased]
 ### Added
+- Node.js support: the client, server and CLI now run on ClojureScript.
 - Gopher server that serves a directory tree.
 - Gopher client and `get` command line.
 - Menu and gopher:// URL parsing.

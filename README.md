@@ -1,6 +1,6 @@
 # gophure
 
-A Gopher ([RFC 1436](https://www.rfc-editor.org/rfc/rfc1436)) client and server in Clojure. No dependencies beyond Clojure; needs Java 21+.
+A Gopher ([RFC 1436](https://www.rfc-editor.org/rfc/rfc1436)) client and server in Clojure, for the JVM (Java 21+) and Node.js. No dependencies beyond Clojure and ClojureScript.
 
 ## Usage
 
@@ -13,11 +13,22 @@ Fetch a URL. Menus print one item per line with its URL; text and binary go to s
     $ clojure -M -m gophure.core get gopher://localhost:7070/1/
     $ clojure -M -m gophure.core get gopher://localhost:7070/9/logo.png > logo.png
 
-As a library: `gophure.server/start`, `gophure.client/fetch`, and the parsers in `gophure.gopher`.
+### Node.js
+
+Build `target/gophure.js` once, then use it the same way:
+
+    $ clojure -M:node
+    $ node target/gophure.js serve ./public 7070
+    $ node target/gophure.js get gopher://localhost:7070/1/
+
+### As a library
+
+`gophure.server/start`, `gophure.client/fetch`, and the parsers in `gophure.gopher`. On Node, `fetch` returns a Promise of a Buffer, and `start` returns a `net.Server` that emits `"listening"` once its port is bound.
 
 ## Tests
 
-    $ clojure -M:test
+    $ clojure -M:test                               # JVM
+    $ clojure -M:test-node && node target/test.js   # Node.js
 
 ## License
 

@@ -1,7 +1,6 @@
 (ns gophure.gopher
   "Gopher protocol (RFC 1436) pieces shared by the client and the server."
-  (:require [clojure.string :as str])
-  (:import (java.net URI)))
+  (:require [clojure.string :as str]))
 
 (def default-port 70)
 
@@ -24,19 +23,27 @@
      :host     host
      :port     (some-> port parse-long)}))
 
+(defn- decode [s]
+  #?(:clj  (java.net.URLDecoder/decode (str/replace s "+" "%2B") "UTF-8")
+     :cljs (js/decodeURIComponent s)))
+
+(defn- encode [s]
+  #?(:clj  (.toASCIIString (java.net.URI. nil nil s nil))
+     :cljs (js/encodeURI s)))
+
 (defn parse-url
   "Parse a gopher:// URL (RFC 4266) into {:host :port :type :selector}.
   A missing type means a menu (1); a search query is the selector's %09 part."
   [url]
-  (let [uri  (URI. url)
-        path (str/replace (or (.getPath uri) "") #"^/" "")]
-    {:host     (.getHost uri)
-     :port     (if (pos? (.getPort uri)) (.getPort uri) default-port)
+  (let [[_ host port path] (re-matches #"(?i)gopher://([^/:]+)(?::(\d+))?/?(.*)" url)
+        path               (decode path)]
+    {:host     host
+     :port     (if port (parse-long port) default-port)
      :type     (if (seq path) (first path) \1)
      :selector (if (seq path) (subs path 1) "")}))
 
 (defn url
   "Render a menu item as a gopher:// URL."
   [{:keys [host port type selector]}]
-  (.toASCIIString
-   (URI. "gopher" nil host (if (= port default-port) -1 port) (str "/" type selector) nil nil)))
+  (str "gopher://" host (when (not= port default-port) (str ":" port))
+       (encode (str "/" type selector))))
