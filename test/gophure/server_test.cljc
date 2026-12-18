@@ -19,6 +19,15 @@
   (is (= "gopher://example.org:7070/0/a%20b.txt"
          (gopher/url {:host "example.org" :port 7070 :type \0 :selector "/a b.txt"}))))
 
+(deftest menu-lines-without-tabs-are-info
+  (is (= [{:type \i :display "0broken" :selector "" :host nil :port nil}]
+         (gopher/parse-menu "0broken\r\n.\r\n"))))
+
+(deftest text-replies
+  (is (= "a\r\n.b\r\n" (gopher/text "a\r\n..b\r\n.\r\n")) "the \".\" line goes and \"..\" is undone")
+  (is (= "" (gopher/text ".\r\n")) "an empty document")
+  (is (= "..raw\n" (gopher/text "..raw\n")) "text without the \".\" line is left as-is"))
+
 (def ^:private gophermap
   (str "Welcome\r\n"
        "0Note\tnote.txt\n"
@@ -51,7 +60,8 @@
 (defn- check [port [menu hello search escape sub]]
   (let [item (fn [type name] {:type type :display name :selector (str "/" name)
                               :host "localhost" :port port})]
-    (is (= [(item \9 "blob") (item \0 "hello.txt") (item \1 "sub")]
+    (is (= [(item \9 "blob") (item \0 "hello.txt") (item \1 "sub")
+            {:type \7 :display "Search this directory" :selector "" :host "localhost" :port port}]
            (gopher/parse-menu menu)))
     (is (= "hi" hello))
     (is (= "hi" search))
@@ -91,14 +101,14 @@
         (-> (browser/step {:history []} (str "gopher://localhost:" port "/1/"))
             (gio/then (fn [s]
                        (is (= 1 (depth s)))
-                       (is (= ["blob" "hello.txt" "sub"] (map :display (peek (:history s)))))
+                       (is (= ["blob" "hello.txt" "sub" "Search this directory"] (map :display (:items (peek (:history s))))))
                        (browser/step s "2")))
             (gio/then (fn [s]
                        (is (= 1 (depth s)) "text does not change the menu")
                        (browser/step s "3")))
             (gio/then (fn [s]
                        (is (= 2 (depth s)))
-                       (is (= "Welcome" (:display (first (peek (:history s))))))
+                       (is (= "Welcome" (:display (first (:items (peek (:history s)))))))
                        (browser/step s "b")))
             (gio/then (fn [s]
                        (is (= 1 (depth s)))

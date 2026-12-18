@@ -9,9 +9,13 @@
             [gophure.server :as server]
             #?@(:clj  [[clojure.java.io :as io]]
                 :cljs [["fs" :as fs]
-                       ["os" :as os]]))
+                       ["net" :as net]
+                       ["os" :as os]
+                       ["tls" :as tls]]))
   #?(:clj (:import (java.nio.file Files Paths)
-                   (java.nio.file.attribute FileAttribute))))
+                   (java.nio.file.attribute FileAttribute)
+                   (java.security KeyStore)
+                   (javax.net.ssl KeyManagerFactory SSLContext TrustManagerFactory))))
 
 ;; Small file system helpers, one expression per platform.
 
@@ -52,6 +56,74 @@
 
 ;; The sample hole.
 
+;; A gophers:// server.
+
+(defn- tls-reply
+  "The empty selector gets a menu with one text item on the same server;
+  anything else gets the text."
+  [port line]
+  (if (#{"" "/"} (str/trim (str line)))
+    (str "0Hello\t/hello\tlocalhost\t" port "\r\n.\r\n")
+    "hello over tls"))
+
+(defn with-tls-server
+  "Serve a tiny gophers:// server with the self-signed certificate for
+  localhost in test/tls, call (f port), and stop it once f is done. With
+  trust, the client trusts that certificate while f runs. f may return a
+  Promise on Node."
+  [trust f]
+  #?(:clj  (let [pass   (.toCharArray "gophure")
+                 ks     (doto (KeyStore/getInstance "PKCS12")
+                          (.load (io/input-stream "test/tls/localhost.p12") pass))
+                 kmf    (doto (KeyManagerFactory/getInstance (KeyManagerFactory/getDefaultAlgorithm))
+                          (.init ks pass))
+                 tmf    (doto (TrustManagerFactory/getInstance (TrustManagerFactory/getDefaultAlgorithm))
+                          (.init ks))
+                 server (.createServerSocket (.getServerSocketFactory
+                                              (doto (SSLContext/getInstance "TLS")
+                                                (.init (.getKeyManagers kmf) nil nil)))
+                                             0)
+                 port   (.getLocalPort server)
+                 old    (SSLContext/getDefault)]
+             (future
+               (while (not (.isClosed server))
+                 (try (with-open [sock (.accept server)]
+                        (let [line (.readLine (io/reader (.getInputStream sock)))]
+                          (doto (.getOutputStream sock)
+                            (.write (.getBytes ^String (tls-reply port line) "UTF-8"))
+                            (.flush))))
+                      (catch Exception _ nil))))
+             (when trust
+               (SSLContext/setDefault (doto (SSLContext/getInstance "TLS")
+                                        (.init nil (.getTrustManagers tmf) nil))))
+             (try (f port)
+                  (finally (SSLContext/setDefault old)
+                           (.close server))))
+     :cljs (t/async done
+             (let [old    (tls/getCACertificates "default")
+                   server (tls/createServer
+                           #js {:pfx (fs/readFileSync "test/tls/localhost.p12") :passphrase "gophure"})]
+               (.on server "secureConnection"
+                    (fn [sock]
+                      (let [buf (atom "")]
+                        (.on sock "error" (fn [_]))
+                        (.on sock "data"
+                             (fn [chunk]
+                               (when-let [i (str/index-of (swap! buf str chunk) "\n")]
+                                 (.end sock (tls-reply (.-port (.address server))
+                                                       (str/trim (subs @buf 0 i))))))))))
+               (.on server "tlsClientError" (fn [_]))
+               (when trust
+                 (tls/setDefaultCACertificates
+                  (.concat old #js [(fs/readFileSync "test/tls/localhost.pem" "utf8")])))
+               (.listen server 0
+                        #(-> (gio/then nil (fn [_] (f (.-port (.address server)))))
+                             (.catch (fn [e] (is (nil? e))))
+                             (.finally (fn []
+                                         (tls/setDefaultCACertificates old)
+                                         (.close server)
+                                         (done)))))))))
+
 (def binary-name
   "A binary file at the root. The browser saves it to the working directory,
   so the name is unlikely to clash with anything already there."
@@ -80,7 +152,12 @@
              "hHomepage\tURL:http://example.org"
              "hLocal page\t/page.html"
              (str "9Blob\t/" binary-name)
-             "2Phone book\t/cso"]))
+             "2Phone book\t/cso"
+             "8Chat\tguest\tchat.example.org\t23"
+             "TMainframe\t\tibm.example.org\t23"
+             "XOdd\t/odd"
+             "0Notes\t/docs/deep/gopher-notes.txt"
+             "+Notes mirror\t/docs/deep/gopher-notes.txt"]))
 
 (defn make-hole
   "A temp directory holding the sample hole. Returns its path."
@@ -107,7 +184,16 @@
                          ;; For ranking: a name hit, repeated text hits, a typo.
                          ["rank/z-tunnels.txt" "nothing here"]
                          ["rank/a.txt" "tunnels tunnels tunnels"]
-                         ["rank/m.txt" "one tunels"]]]
+                         ["rank/m.txt" "one tunels"]
+                         ;; One file per kind known by extension, and a name
+                         ;; no menu line can hold.
+                         ["kinds/song.mp3" [0]]
+                         ["kinds/film.webm" [0]]
+                         ["kinds/paper.pdf" [0]]
+                         ["kinds/drawing.svg" "<svg/>"]
+                         ["kinds/old.hqx" "x"]
+                         ["kinds/mail.uue" "x"]
+                         ["kinds/tab\tname.txt" "x"]]]
       (write! (str root "/" p) content))
     (write! outside "outside the hole")
     (mkdirs! (str root "/links"))
@@ -119,17 +205,54 @@
 ;; Running against a live server. On Node each of these returns an async test
 ;; block, so call it last in a deftest.
 
-(defn with-server
-  "Serve a fresh sample hole with server `opts`, call (f port), and stop the
-  server once f is done. f may return a Promise on Node."
+(defn with-server*
+  "Serve the sample hole, fresh unless opts has :root, with server `opts`,
+  call (f port server), and
+  close the server once f is done. f may return a Promise on Node."
   [opts f]
-  (let [srv (server/start (make-hole) (merge {:port 0} opts))]
-    #?(:clj  (try (f (.getLocalPort srv)) (finally (.close srv)))
+  (let [srv (server/start (or (:root opts) (make-hole)) (merge {:port 0} opts))]
+    #?(:clj  (try (f (.getLocalPort srv) srv) (finally (.close srv)))
        :cljs (t/async done
                (.once srv "listening"
-                      #(-> (gio/then nil (fn [_] (f (.-port (.address srv)))))
+                      #(-> (gio/then nil (fn [_] (f (.-port (.address srv)) srv)))
                            (.catch (fn [e] (is (nil? e))))
                            (.finally (fn [] (.close srv) (done)))))))))
+
+(defn with-server
+  "with-server* for an f that needs only the port."
+  [opts f]
+  (with-server* opts (fn [port _] (f port))))
+
+(defn sleep
+  "Wait ms. Returns (on Node, a Promise of) nil."
+  [ms]
+  #?(:clj  (Thread/sleep (long ms))
+     :cljs (js/Promise. (fn [resolve] (js/setTimeout resolve ms)))))
+
+(defn slow-request
+  "Connect at once, send selector after delay-ms, and read the reply, without
+  waiting for it. Returns a future (on Node, a Promise) of the reply as a
+  string, or \"\" when the server closes the connection without one."
+  [port selector delay-ms]
+  #?(:clj  (future
+             (try (with-open [sock (java.net.Socket. "localhost" (int port))]
+                    (Thread/sleep (long delay-ms))
+                    (.write (.getOutputStream sock) (.getBytes (str selector "\r\n") "UTF-8"))
+                    (slurp (.getInputStream sock)))
+                  (catch Exception _ "")))
+     :cljs (js/Promise.
+            (fn [resolve]
+              (let [chunks #js []
+                    sock   (net/connect port "localhost")]
+                (.on sock "connect" #(js/setTimeout (fn [] (.write sock (str selector "\r\n"))) delay-ms))
+                (.on sock "data" #(.push chunks %))
+                (.on sock "close" #(resolve (str (js/Buffer.concat chunks))))
+                (.on sock "error" (fn [_])))))))
+
+(defn await-reply
+  "The reply a slow-request gives. Returns (on Node, a Promise of) it."
+  [pending]
+  #?(:clj @pending :cljs pending))
 
 (defn replies
   "Send each request to the server on port. Returns (on Node, a Promise of) the
@@ -176,4 +299,4 @@
 (defn menu-of
   "The menu on screen for a browser state."
   [state]
-  (peek (:history state)))
+  (:items (peek (:history state))))

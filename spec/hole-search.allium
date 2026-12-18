@@ -5,7 +5,8 @@
 -- HoleSearch.results(scope, words, host, port), deferred from gophure.allium,
 -- where the AnswerSearch rule decides when a search happens.
 -- Includes:
---   - Which files a search finds: by name, and text documents by content
+--   - Which files a search finds: by name, and text and html documents by
+--     content
 --   - Fuzzy matching and the rank that orders the results
 --   - How each match shows in the menu, and the reply when nothing matches
 -- Excludes:
@@ -39,7 +40,7 @@ value Search {
     candidates: listed_descendants(scope)
 
     -- A match is a file, never a directory, that holds every term, fuzzily,
-    -- in its name or, for a text document, in its text. Terms may be found
+    -- in its name or, for a text or html document, in its text. Terms may be found
     -- in different places. Directories are searched through, not matched.
     matches: candidates where kind != directory and terms.all(t =>
         fuzzy_matches(t, name, config.max_typos)

@@ -13,13 +13,13 @@
 (deftest browse-the-portal
   ;; rules StartBrowsing, OpenStart, OpenMenu, SearchNeedsWords, GoBack,
   ;; NothingToGoBackTo, ShowText, ShowExternalUrl, RejectUnsupportedItem,
-  ;; SaveDownload, RefuseOverwrite; invariant DownloadsNeverOverwrite;
+  ;; SaveDownload, RefuseOverwrite; invariant DownloadNamesAreUnique;
   ;; surface Browser exposes items and messages
   (is (not (s/file-exists? s/binary-name)) "the download target must not exist yet")
   (s/with-server {}
     (fn [port]
       (-> (s/run-steps {:history []}
-                       [(url port "/1/portal") "1" "1 gopher" "b" "b" "2" "3" "4" "6" "5" "5"])
+                       [(url port "/1/portal") "1" "1 gopher" "b" "b" "2" "3" "4" "9" "5" "5"])
           (gio/then
            (fn [{:keys [outputs]}]
              (let [[start needs-words searched back nothing readme
@@ -41,7 +41,7 @@
                (testing "an html item that is not a URL shows as text"
                  (is (str/includes? local "<p>hi</p>")))
                (testing "an unsupported type says so"
-                 (is (str/includes? unsupported "Unsupported")))
+                 (is (str/includes? unsupported "Unsupported item type: X")))
                (testing "a binary item is saved to the working directory"
                  (is (str/includes? saved "Saved"))
                  (is (= [0 1 2] (s/read-bytes s/binary-name))))
@@ -95,3 +95,46 @@
            (is (str/includes? out "Error:") "a failed start fetch is reported")
            (is (str/includes? out "readme.txt") "the session continues after the failure")
            (is (not (str/includes? out "Search docs")) "nothing after q is handled"))))))
+
+(deftest browser-commands
+  ;; rules ShowSessionCommand, OpenMirror, ShowUrl, Reload, AddBookmark,
+  ;; ShowBookmarks, SaveItem, RefuseSaveOverwrite; MenuItem.tls
+  (let [copy      (str "gophure-spec-copy-" (rand-int 1000000000) ".txt")
+        bookmarks (str (s/temp-dir) "/bookmarks")]
+    (s/with-server {}
+      (fn [port]
+        (-> (s/run-steps {:history [] :bookmarks bookmarks}
+                         [(url port "/1/portal") "6" "7" "8" "11" "u" "a" "a" "m" "1" "r"
+                          (str "s 2 " copy) (str "s 2 " copy) (str "s! 2 " copy)
+                          "1 gopher" "u" "r" "a" "m"])
+            (gio/then
+             (fn [{:keys [state outputs]}]
+               (let [[_ cso telnet tn3270 mirror shown-url bookmarked again bookmarks-menu
+                      from-bookmark reloaded saved refused replaced
+                      _ search-url search-reloaded _ two-bookmarks] outputs]
+                 (testing "sessions on other protocols say how to start them"
+                   (is (str/includes? cso "CSO phone book at localhost"))
+                   (is (str/includes? telnet "telnet chat.example.org 23"))
+                   (is (str/includes? telnet "Log in as: guest"))
+                   (is (str/includes? tn3270 "tn3270 ibm.example.org 23")))
+                 (testing "a + item opens as the item before it"
+                   (is (str/includes? mirror "notes about burrows")))
+                 (testing "u shows the menu's URL, with search words after %09"
+                   (is (= (url port "/1/portal") (str/trim shown-url)))
+                   (is (str/includes? search-url (url port "/7/docs%09gopher"))))
+                 (testing "a bookmarks the menu once; m shows the bookmarks as a menu"
+                   (is (str/includes? bookmarked "Bookmarked"))
+                   (is (str/includes? again "Already bookmarked"))
+                   (is (str/includes? bookmarks-menu (url port "/1/portal")))
+                   (is (str/includes? from-bookmark "Search docs") "a bookmark opens")
+                   (is (= 2 (count (re-seq #"\[[17]\]" two-bookmarks))) "a search bookmarks with its words"))
+                 (testing "r reloads the menu in place"
+                   (is (str/includes? reloaded "Search docs"))
+                   (is (str/includes? search-reloaded "gopher-notes.txt")))
+                 (testing "s saves any item under a chosen name, never overwriting; s! overwrites"
+                   (is (str/includes? saved (str "Saved " copy)))
+                   (is (str/includes? refused "already exists"))
+                   (is (str/includes? replaced (str "Saved " copy)))
+                   (is (= "read me about gophers" (apply str (map char (s/read-bytes copy))))))
+                 (is (= 5 (count (:history state))) "start, bookmarks, bookmark, search, bookmarks"))))
+            (gio/then (fn [_] (s/delete! copy))))))))

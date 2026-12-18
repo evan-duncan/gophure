@@ -10,8 +10,10 @@
 --   - Gopher wire format: CRLF line endings, tab-separated fields, item type
 --     characters, the "." terminator, gopher:// URL syntax (RFC 1436 / RFC 4266)
 --   - Platform choice (JVM or Node.js), sockets, threads, the build
---   - Resource limits: the 1 KiB request line cap and idle timeouts are
---     protections, noted in @guidance
+--   - Resource limits: the 1 KiB request line cap, timeouts and the
+--     connection cap are protections, noted in @guidance
+--   - Operations: the bind address, dropping privileges, request logging
+--     and stopping
 
 ------------------------------------------------------------
 -- Given
@@ -33,22 +35,24 @@ external entity Hole {
 
 -- A file or directory inside the hole. The operator manages these on disk.
 -- Only paths that resolve inside the hole are entries: a ".." step or a link
--- that leads outside the hole names no entry.
+-- that leads outside the hole names no entry. A name holding a tab or line
+-- break is never listed: it would break its menu line.
 external entity Entry {
     hole: Hole
     parent: Entry?
     name: String
     selector: String            -- the entry's path from the hole's root
-    kind: directory | gif | image | text | binary
+    kind: directory | gif | image | html | sound | movie | document
+        | binhex | uuencoded | text | binary
     is_hidden: Boolean          -- name starts with "."
     is_gophermap: Boolean       -- a file named "gophermap"
     is_gophertag: Boolean       -- a file named "gophertag"
     tag: String?                -- a directory's readable name, from its gophertag
-    text: String?               -- a text document's content
+    text: String?               -- a text or html document's content
 
     children: Entry with parent = this
     gophermap: children where is_gophermap
-    listed_children: children where not is_unlisted
+    listed_children: children where not is_unlisted and not has_tab_or_line_break(name)
 
     -- Never shown in a generated listing or glob. An entry a gophermap simply
     -- leaves out is not unlisted in this sense.
@@ -74,6 +78,8 @@ value MenuItem {
     selector: String
     host: String
     port: Integer
+    tls: Boolean                -- fetched over TLS (gophers://)
+    mirror_of: ItemType?        -- for a mirror, the type of the item before it
 }
 
 ------------------------------------------------------------
@@ -83,12 +89,15 @@ value MenuItem {
 enum ItemType {
     menu | text | search | html | gif | image | binary
     | binhex | dos | uuencoded | sound | document | movie
+    | telnet | tn3270 | cso | mirror
     | info | error | other
 }
 
 enum Notice {
     search_needs_words | external_url | file_saved | file_exists
-    | unsupported_type | nothing_to_go_back_to
+    | unsupported_type | nothing_to_go_back_to | session_command
+    | url_shown | nothing_open | bookmarked | already_bookmarked
+    | no_bookmarks
 }
 
 ------------------------------------------------------------
@@ -98,7 +107,7 @@ enum Notice {
 -- What the server sends back for one request.
 entity Reply {
     client: GopherClient
-    kind: MenuReply | DocumentReply | ErrorReply
+    kind: MenuReply | DocumentReply | RedirectReply | CapsReply | ErrorReply
 }
 
 variant MenuReply : Reply {
@@ -108,6 +117,12 @@ variant MenuReply : Reply {
 variant DocumentReply : Reply {
     entry: Entry
 }
+
+variant RedirectReply : Reply {
+    url: String
+}
+
+variant CapsReply : Reply {}
 
 variant ErrorReply : Reply {
     message: String
@@ -131,8 +146,17 @@ entity Session {
 -- A menu the user opened. `previous` is the menu "back" returns to.
 entity MenuVisit {
     session: Session
+    item: MenuItem?             -- what opened it; none for the bookmarks menu
+    words: String?              -- the search words, for a search
     items: List<MenuItem>
     previous: MenuVisit?
+}
+
+-- A menu the user keeps for later, across sessions.
+entity Bookmark {
+    user: User
+    url: String
+    title: String
 }
 
 -- Something the browser tells the user, other than a menu or a document.
@@ -162,15 +186,20 @@ config {
 ------------------------------------------------------------
 
 -- Selectors resolve through normalised(selector): leading slashes are dropped
--- and "." / ".." steps and links are resolved.
+-- and "." / ".." steps and links are resolved. redirects(selector) holds when
+-- RedirectUrl answers it: the selector starts with "URL:" and the rest
+-- is_web_safe. no_terms(words) holds when the words are absent or hold no
+-- search term (see HoleSearch: Search.terms), such as the "+", "!" or "$" a
+-- Gopher+ client sends; such a request is answered as plain Gopher.
 
 rule ServeGophermap {
     when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
     requires: entry.kind = directory
-    requires: words = null
+    requires: no_terms(words)
     requires: entry.gophermap.count > 0
     ensures: MenuReply.created(
         client: client,
@@ -199,11 +228,12 @@ rule ServeGophermap {
 
 rule ServeListing {
     when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
     requires: entry.kind = directory
-    requires: words = null
+    requires: no_terms(words)
     requires: entry.gophermap.count = 0
     ensures: MenuReply.created(
         client: client,
@@ -212,19 +242,27 @@ rule ServeListing {
 
     @guidance
         -- listing is one item per listed child, sorted by name, typed by
-        -- kind (directory -> menu, gif -> gif, image -> image, text -> text,
-        -- binary -> binary) and pointing at this hole's host and port.
-        -- Kind comes from the name for images and from the content otherwise:
-        -- a file whose start holds no NUL byte is text.
+        -- kind (directory -> menu, gif -> gif, image -> image, html -> html,
+        -- sound -> sound, movie -> movie, document -> document, binhex ->
+        -- binhex, uuencoded -> uuencoded, text -> text, binary -> binary)
+        -- and pointing at this hole's host and port,
+        -- followed by one search item for the directory itself, so clients
+        -- can find AnswerSearch without a gophermap naming it.
+        -- Kind comes from the name's extension when it names one (.gif;
+        -- .png, .jpg, .svg and other images; .html; .mp3, .ogg and other
+        -- sound; .mp4, .webm and other movies; .pdf, .epub and other
+        -- documents; .hqx; .uue) and from the content otherwise: a file
+        -- whose start holds no NUL byte is text, any other is binary.
 }
 
 rule AnswerSearch {
     when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
     requires: entry.kind = directory
-    requires: words != null
+    requires: not no_terms(words)
     ensures: MenuReply.created(
         client: client,
         items: HoleSearch.results(entry, words, hole.host, hole.port)
@@ -237,8 +275,39 @@ rule AnswerSearch {
         -- never appear. See hole-search.allium.
 }
 
+rule RedirectUrl {
+    when: SelectorRequested(client, selector, words?)
+    requires: redirects(selector)
+    ensures: RedirectReply.created(client: client, url: selector after "URL:")
+
+    @guidance
+        -- An "h" item whose selector is "URL:" and a URL points outside
+        -- Gopherspace. A client that cannot follow it sends the selector
+        -- here and gets an HTML page that redirects to the URL and links to
+        -- it, the URL escaped. is_web_safe allows only http, https, ftp,
+        -- gopher, gophers, gemini and mailto, so a crafted selector cannot
+        -- make the page run script. Other URL: selectors are looked up as
+        -- entries like any selector. This rule wins over an entry of the
+        -- same name.
+}
+
+rule ServeCaps {
+    when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
+    requires: normalised(selector) = "caps.txt"
+    requires: not exists Entry{hole: hole, selector: "caps.txt"}
+    ensures: CapsReply.created(client: client)
+
+    @guidance
+        -- caps.txt tells clients how selectors work here: "/" between
+        -- steps, "." and ".." as the current and parent directory, a leading
+        -- "/" optional, UTF-8 text. A caps.txt the operator puts in the hole
+        -- is served instead, like any document.
+}
+
 rule ServeDocument {
     when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
@@ -248,15 +317,20 @@ rule ServeDocument {
 
 rule RejectUnknownSelector {
     when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
+    requires: normalised(selector) != "caps.txt" or exists entry
     requires:
         not exists entry
         or (entry.is_unlisted and not config.unlisted_entries_fetchable)
     ensures: ErrorReply.created(client: client, message: "Not found")
 
     @guidance
-        -- A request line is read up to 1 KiB, and a client that sends nothing
-        -- for 10 seconds is disconnected.
+        -- A request line is read up to 1 KiB and must arrive within 10
+        -- seconds, and a client that sends or reads nothing for 10 seconds
+        -- is disconnected. Connections over the cap (256 by default) are
+        -- closed unanswered. An error while answering, such as an
+        -- unreadable file, is answered with an error item "Server error".
 }
 
 ------------------------------------------------------------
@@ -276,7 +350,12 @@ rule OpenStart {
 rule EnterUrl {
     when: UrlEntered(session, url)
     requires: session.status = browsing
-    ensures: ItemChosen(session: session, item: item_at(url))
+    ensures: ItemChosen(session: session, item: item_at(url), words: words_at(url))
+
+    @guidance
+        -- item_at reads gopher:// and gophers:// URLs (RFC 4266), the latter
+        -- marking the item tls; an IPv6 host is written in brackets.
+        -- words_at is what follows %09 in the selector, if anything.
 }
 
 rule OpenMenu {
@@ -286,10 +365,108 @@ rule OpenMenu {
     ensures:
         let visit = MenuVisit.created(
             session: session,
+            item: item,
+            words: words,
             items: fetch_menu(item, words),
             previous: session.current
         )
         session.current = visit
+
+    @guidance
+        -- A menu line cannot say whether its server speaks TLS. When item
+        -- was fetched over TLS, the menu's items on the same host and port
+        -- are marked tls; others are not. A mirror item takes the type of
+        -- the item before it as mirror_of. A line without a tab reads as
+        -- info text, so a broken menu offers no links that lead nowhere.
+}
+
+rule OpenMirror {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type = mirror and item.mirror_of != null
+    ensures: ItemChosen(session: session, item: item with type = item.mirror_of, words: words)
+
+    @guidance
+        -- A "+" item is another server for the item before it.
+}
+
+rule ShowSessionCommand {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type in {telnet, tn3270, cso}
+    ensures: Message.created(session: session, about: session_command)
+
+    @guidance
+        -- The browser does not start telnet, tn3270 or CSO sessions. It says
+        -- which command to run with which host and port, and for telnet the
+        -- selector to log in as, if any.
+}
+
+rule Reload {
+    when: ReloadRequested(session)
+    requires: session.status = browsing
+    requires: session.current?.item != null
+    ensures:
+        let visit = MenuVisit.created(
+            session: session,
+            item: session.current.item,
+            words: session.current.words,
+            items: fetch_menu(session.current.item, session.current.words),
+            previous: session.current.previous
+        )
+        session.current = visit
+}
+
+rule ShowUrl {
+    when: UrlRequested(session)
+    requires: session.status = browsing
+    ensures: Message.created(
+        session: session,
+        about: if session.current?.item != null: url_shown else: nothing_open
+    )
+
+    @guidance
+        -- The URL is the current menu's item as a gopher:// or gophers:// URL,
+        -- with search words after %09.
+}
+
+rule AddBookmark {
+    when: BookmarkRequested(session)
+    requires: session.status = browsing
+    requires: session.current?.item != null
+    let url = url_of(session.current.item, session.current.words)
+    requires: not exists Bookmark{user: session.user, url: url}
+    ensures: Bookmark.created(user: session.user, url: url, title: session.current.item.display ?? url)
+    ensures: Message.created(session: session, about: bookmarked)
+
+    @guidance
+        -- Bookmarks are kept in ~/.gophure-bookmarks, one per line: the URL,
+        -- a tab and the title.
+}
+
+rule AlreadyBookmarked {
+    when: BookmarkRequested(session)
+    requires: session.status = browsing
+    requires: exists Bookmark{user: session.user, url: url_of(session.current.item, session.current.words)}
+    ensures: Message.created(session: session, about: already_bookmarked)
+}
+
+rule ShowBookmarks {
+    when: BookmarksRequested(session)
+    requires: session.status = browsing
+    let bookmarks = Bookmarks where user = session.user
+    ensures:
+        if bookmarks.count = 0:
+            Message.created(session: session, about: no_bookmarks)
+        else:
+            let visit = MenuVisit.created(
+                session: session,
+                item: null,
+                words: null,
+                items: bookmarks_menu(bookmarks),
+                previous: session.current
+            )
+            session.current = visit
 }
 
 rule SearchNeedsWords {
@@ -304,6 +481,12 @@ rule ShowText {
     requires: session.status = browsing
     requires: item.type = text or (item.type = html and not is_url(item))
     ensures: TextShown(session: session, text: fetch_text(item))
+
+    @guidance
+        -- On a terminal, text goes through $PAGER (default "less -FX");
+        -- otherwise, or when the pager cannot run, it prints. fetch_text
+        -- drops a final "." line and undoes RFC 1436 ".." escaping when the
+        -- server sent one.
 }
 
 rule ShowExternalUrl {
@@ -335,10 +518,37 @@ rule RefuseOverwrite {
     ensures: Message.created(session: session, about: file_exists)
 }
 
+rule SaveItem {
+    when: SaveRequested(session, item, name?, overwrite)
+    requires: session.status = browsing
+    let target = name ?? file_name(item)
+    requires: overwrite or not exists DownloadedFile{name: target}
+    ensures:
+        if exists DownloadedFile{name: target}:
+            DownloadedFile{name: target}.item = item
+        else:
+            DownloadedFile.created(name: target, item: item)
+    ensures: Message.created(session: session, about: file_saved)
+
+    @guidance
+        -- Saves any item, a menu or text included, as the bytes the server
+        -- sends. Only an explicit overwrite replaces a file.
+}
+
+rule RefuseSaveOverwrite {
+    when: SaveRequested(session, item, name?, overwrite)
+    requires: session.status = browsing
+    requires: not overwrite
+    requires: exists DownloadedFile{name: name ?? file_name(item)}
+    ensures: Message.created(session: session, about: file_exists)
+}
+
 rule RejectUnsupportedItem {
     when: ItemChosen(session, item, words?)
     requires: session.status = browsing
-    requires: item.type in {info, error, other}
+    requires:
+        item.type in {info, error, other}
+        or (item.type = mirror and item.mirror_of = null)
     ensures: Message.created(session: session, about: unsupported_type)
 }
 
@@ -382,7 +592,8 @@ rule FetchOnce {
 -- Invariants
 ------------------------------------------------------------
 
-invariant DownloadsNeverOverwrite {
+-- One file per name: saving over a file replaces it, and only when asked.
+invariant DownloadNamesAreUnique {
     for a in DownloadedFiles:
         for b in DownloadedFiles:
             a != b implies a.name != b.name
@@ -397,6 +608,12 @@ surface GopherService {
 
     provides:
         SelectorRequested(client, selector, words?)
+
+    @guidance
+        -- Text documents are sent as they are on disk, without the "." line
+        -- RFC 1436 ends text with: a server cannot tell a text download from
+        -- a binary one, and changing the bytes would corrupt a file a client
+        -- saves. The client accepts text either way.
 
     @guarantee RepliesStayInsideTheHole
         -- No selector reaches a file outside the hole, whether through ".."
@@ -416,7 +633,17 @@ surface Browser {
         ItemChosen(session, item, words?)
         UrlEntered(session, url)
         BackRequested(session)
+        ReloadRequested(session)
+        UrlRequested(session)
+        BookmarkRequested(session)
+        BookmarksRequested(session)
+        SaveRequested(session, item, name?, overwrite)
         QuitRequested(session)
+
+    @guarantee TlsIsVerified
+        -- A gophers:// fetch checks the server's certificate against the
+        -- trusted CAs and the host name, and fails rather than fall back to
+        -- plain Gopher.
 
     @guarantee FailedFetchesKeepTheSession
         -- A fetch that fails, such as a refused connection, is reported and

@@ -5,12 +5,21 @@
             [gophure.gopher :as gopher]
             [gophure.impl.server :as impl]))
 
-(defn- item-type [path]
-  (cond (impl/dir? path)                                     \1
-        (re-find #"(?i)\.gif$" path)                         \g
-        (re-find #"(?i)\.(png|jpe?g|bmp|webp|tiff?)$" path)  \I
-        (impl/text? path)                                    \0
-        :else                                                \9))
+(defn- item-type
+  "A file's item type: by its extension when that names a kind, else text
+  when its start holds no NUL byte, else binary."
+  [path]
+  (cond (impl/dir? path)                                                 \1
+        (re-find #"(?i)\.gif$" path)                                     \g
+        (re-find #"(?i)\.(png|jpe?g|bmp|webp|tiff?|svg)$" path)          \I
+        (re-find #"(?i)\.x?html?$" path)                                 \h
+        (re-find #"(?i)\.(mp3|ogg|oga|opus|flac|wav|m4a|aac|mid)$" path) \s
+        (re-find #"(?i)\.(mp4|m4v|mkv|webm|avi|mov|mpe?g|ogv)$" path)   \;
+        (re-find #"(?i)\.(pdf|ps|epub|docx?|odt|rtf)$" path)            \d
+        (re-find #"(?i)\.hqx$" path)                                     \4
+        (re-find #"(?i)\.uue?$" path)                                    \6
+        (impl/text? path)                                                \0
+        :else                                                            \9))
 
 (defn- inside
   "The real path of p when it exists inside root (following .. and links),
@@ -42,11 +51,15 @@
                                  (str/split selector #"/")))))
 
 (defn- listed-children
-  "Paths of dir's listed children, sorted by name."
+  "Paths of dir's listed children, sorted by name. A name holding a tab or
+  line break is left out: it would break its menu line, and no request line
+  could name it."
   [root dir]
   (for [name  (impl/list-dir dir)
         :let  [path (str dir "/" name)]
-        :when (and (not (unlisted? path)) (inside root path))]
+        :when (and (not (unlisted? path))
+                   (not (re-find #"[\t\r\n]" name))
+                   (inside root path))]
     path))
 
 (defn- tag
@@ -62,9 +75,12 @@
                      :host     host
                      :port     port}))
 
-(defn- listing [root dir opts]
-  (str/join (for [path (listed-children root dir)]
-              (entry-line root path (item-type path) (peek (str/split path #"/")) opts))))
+(defn- listing
+  "One item per listed child, then a search item for the directory itself."
+  [root dir opts]
+  (str (str/join (for [path (listed-children root dir)]
+                   (entry-line root path (item-type path) (peek (str/split path #"/")) opts)))
+       (entry-line root dir \7 "Search this directory" opts)))
 
 (defn- glob->regex [glob]
   (re-pattern (str "^"
@@ -202,7 +218,7 @@
                            (let [type (item-type path)
                                  name (peek (str/split path #"/"))]
                              (when-let [s (score max-typos terms name
-                                                 (when (= \0 type) (impl/read-text path)))]
+                                                 (when (#{\0 \h} type) (impl/read-text path)))]
                                {:path path :type type :score s}))))
                    (sort-by :score >))]
     (str (if (seq found)
@@ -216,35 +232,122 @@
   (str (gopher/menu-line {:type \3 :display msg :selector "" :host "error.host" :port 1})
        ".\r\n"))
 
+(defn- html-escape [s]
+  (str/escape s {\& "&amp;" \< "&lt;" \> "&gt;" \" "&quot;" \' "&#39;"}))
+
+(defn- redirect
+  "An HTML page sending a client that cannot follow URL: links on to url.
+  Only well-known schemes are linked, so a crafted selector cannot make the
+  page run script (javascript:, data:)."
+  [url]
+  (when (re-find #"(?i)^(https?|ftp|gophers?|gemini|mailto):" url)
+    (let [url (html-escape url)]
+      (str "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">"
+           "<meta http-equiv=\"refresh\" content=\"0;url=" url "\">"
+           "<title>Leaving Gopherspace</title></head>\n"
+           "<body><p>This link leaves Gopherspace: <a href=\"" url "\">" url "</a></p></body></html>\n"))))
+
+(def ^:private caps
+  "What caps.txt tells clients about this server's selectors, served when the
+  hole has no caps.txt of its own. The keys' spelling is the format's own."
+  (str/join "\r\n" ["CAPS"
+                     ""
+                     "CapsVersion=1"
+                     "ExpireCapsAfter=3600"
+                     ""
+                     "PathDelimeter=/"
+                     "PathIdentity=."
+                     "PathParent=.."
+                     "PathParentDouble=FALSE"
+                     "PathKeepPreDelimeter=FALSE"
+                     ""
+                     "ServerSoftware=gophure"
+                     "ServerDefaultEncoding=utf-8"
+                     ""]))
+
 (defn- respond
-  "What to send for a request line: a string, or {:file path}. Search words
-  follow a tab; a directory answers them with a search, a document ignores them."
+  "What to send for a request line: {:status s :body string} or
+  {:status s :file path}, where status names the outcome for the log. Search
+  words follow a tab; a directory answers them with a search, a document
+  ignores them. A URL: selector gets a redirect page, and caps.txt, unless the
+  hole has one, describes the server."
   [root request {:keys [unlisted-entries-fetchable] :as opts}]
   (let [[selector words] (str/split request #"\t" 2)
-        path             (resolve-selector root selector)]
-    (cond (or (nil? path)
-              (and (unlisted? (requested-path selector)) (not unlisted-entries-fetchable)))
-          (error "Not found")
+        path             (resolve-selector root selector)
+        page             (when (str/starts-with? selector "URL:") (redirect (subs selector 4)))]
+    (cond page
+          {:status "redirect" :body page}
 
-          (not (impl/dir? path))  {:file path}
-          (str/blank? words)      (menu root path opts)
-          :else                   (search root path words opts))))
+          (and (nil? path) (= "/caps.txt" (requested-path selector)))
+          {:status "caps" :body caps}
+
+          (or (nil? path)
+              (and (unlisted? (requested-path selector)) (not unlisted-entries-fetchable)))
+          {:status "not-found" :body (error "Not found")}
+
+          (not (impl/dir? path))          {:status "file" :file path}
+          ;; No search terms is a menu request. That covers a Gopher+
+          ;; client's "\t+", "\t!" or "\t$", answered as plain Gopher.
+          (empty? (words-of (str words))) {:status "menu" :body (menu root path opts)}
+          :else                           {:status "search" :body (search root path words opts)})))
+
+(defn- loggable
+  "s quoted, with quotes, backslashes and control characters escaped, so a
+  request cannot forge log lines or send escape codes to a terminal."
+  [s]
+  (str \" (str/replace s #"[\x00-\x1f\x7f\"\\]"
+                        (fn [c]
+                          (let [hex #?(:clj  (format "%04x" (int (first c)))
+                                       :cljs (.padStart (.toString (.charCodeAt c 0) 16) 4 "0"))]
+                            (str "\\u" hex))))
+       \"))
+
+(defn- answer
+  "Answer one connection's request, logging the outcome when log is set. An
+  error while answering is logged and answered with an error item, so one bad
+  file cannot take the server down."
+  [root request remote {:keys [log] :as opts}]
+  (let [res (if (keyword? request)
+              {:status (name request)}
+              (try (respond root request opts)
+                   (catch #?(:clj Exception :cljs :default) e
+                     {:status (str "error " (loggable (str (ex-message e))))
+                      :body   (error "Server error")})))]
+    (when log
+      (log (str/join " " (cond-> [(impl/now) remote (:status res)]
+                           (string? request) (conj (loggable (first (str/split request #"\t" 2))))))))
+    (when (or (:body res) (:file res)) res)))
 
 (defn start
   "Serve directory `root` over Gopher. `host` and `port` are what menus
-  advertise; port 0 picks a free port. `unlisted-entries-fetchable` (default
-  true) lets clients fetch dotfiles, gophermaps and gophertags by selector.
-  `max-typos` (default 1) is how many edits a search word may be from a word
-  in a file's name or text and still match it.
-  Returns the server: .close it to stop. On the JVM it is a ServerSocket,
+  advertise; port 0 picks a free port. `bind` is the address to listen on
+  (default every interface). `unlisted-entries-fetchable` (default true) lets
+  clients fetch dotfiles, gophermaps and gophertags by selector. `max-typos`
+  (default 1) is how many edits a search word may be from a word in a file's
+  name or text and still match it. `max-connections` (default 256) caps
+  connections served at once; more are closed unanswered. `user`, when set,
+  is who the server becomes once the port is bound, so it can bind port 70 as
+  root and then serve as someone else. `log`, when set, is called with one
+  line per request: time, client address, outcome and selector (never the
+  search words).
+  Returns the server; stop it with `stop`. On the JVM it is a ServerSocket,
   already listening. On Node it is a net.Server: wait for its \"listening\"
   event before reading its port."
-  [root {:keys [host port unlisted-entries-fetchable max-typos]
-         :or   {host "localhost" port gopher/default-port unlisted-entries-fetchable true max-typos 1}}]
+  [root {:keys [host port bind unlisted-entries-fetchable max-typos max-connections user log]
+         :or   {host "localhost" port gopher/default-port unlisted-entries-fetchable true
+                max-typos 1 max-connections 256}}]
   (let [root (or (impl/real-path (str root))
                  (throw (ex-info "No such directory" {:root root})))]
-    (impl/listen port (fn [request bound-port]
-                        (respond root request {:host                       host
-                                               :port                       bound-port
-                                               :unlisted-entries-fetchable unlisted-entries-fetchable
-                                               :max-typos                  max-typos})))))
+    (impl/listen {:port port :bind bind :max-connections max-connections :user user}
+                 (fn [request bound-port remote]
+                   (answer root request remote {:host                       host
+                                                :port                       bound-port
+                                                :unlisted-entries-fetchable unlisted-entries-fetchable
+                                                :max-typos                  max-typos
+                                                :log                        log})))))
+
+(defn stop
+  "Stop accepting connections and wait up to grace-ms (default 10 seconds) for
+  requests in flight to finish. On Node, returns a Promise."
+  ([server] (stop server 10000))
+  ([server grace-ms] (impl/stop server grace-ms)))

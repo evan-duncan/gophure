@@ -32,20 +32,65 @@
         (is (= [(item port \1 "docs" "/docs")
                 (item port \9 s/binary-name (str "/" s/binary-name))
                 (item port \0 "hello.txt" "/hello.txt")
+                (item port \1 "kinds" "/kinds")
                 (item port \1 "links" "/links")
                 (item port \1 "mapped" "/mapped")
-                (item port \0 "page.html" "/page.html")
+                (item port \h "page.html" "/page.html")
                 (item port \I "photo.png" "/photo.png")
                 (item port \g "pic.gif" "/pic.gif")
                 (item port \1 "portal" "/portal")
-                (item port \1 "rank" "/rank")]
+                (item port \1 "rank" "/rank")
+                (item port \7 "Search this directory" "")]
                (gopher/parse-menu root))))
       (testing "nested directories list too"
         (is (= [(item port \1 "deep" "/docs/deep")
-                (item port \0 "readme.txt" "/docs/readme.txt")]
+                (item port \0 "readme.txt" "/docs/readme.txt")
+                (item port \7 "Search this directory" "/docs")]
                (gopher/parse-menu docs))))
       (testing "links are listed by their own name; one leading outside the hole is not an entry"
-        (is (= [(item port \0 "visible" "/links/visible")] (gopher/parse-menu links)))))))
+        (is (= [(item port \0 "visible" "/links/visible")
+                (item port \7 "Search this directory" "/links")]
+               (gopher/parse-menu links))))
+      (testing "a listing ends with a search item for the directory itself"
+        (is (= \7 (:type (last (gopher/parse-menu docs)))))))))
+
+(deftest listing-types-by-extension
+  ;; ServeListing @guidance: kind from the extension; listed_children leaves
+  ;; out names with a tab or line break
+  (check-with {} ["/kinds"]
+    (fn [port [kinds]]
+      (is (= [(item port \I "drawing.svg" "/kinds/drawing.svg")
+              (item port \; "film.webm" "/kinds/film.webm")
+              (item port \6 "mail.uue" "/kinds/mail.uue")
+              (item port \4 "old.hqx" "/kinds/old.hqx")
+              (item port \d "paper.pdf" "/kinds/paper.pdf")
+              (item port \s "song.mp3" "/kinds/song.mp3")
+              (item port \7 "Search this directory" "/kinds")]
+             (gopher/parse-menu kinds))))))
+
+(deftest serve-caps
+  ;; rule ServeCaps
+  (check-with {} ["caps.txt" "/caps.txt"]
+    (fn [_ [bare slashed]]
+      (is (str/starts-with? bare "CAPS\r\n"))
+      (is (str/includes? bare "PathDelimeter=/"))
+      (is (= bare slashed) "a leading slash is optional"))))
+
+(deftest serve-own-caps
+  ;; rule ServeCaps, failure case: the hole has a caps.txt
+  (let [root (s/make-hole)]
+    (s/write! (str root "/caps.txt") "CAPS\nmine")
+    (check-with {:root root} ["caps.txt"]
+      (fn [_ [own]]
+        (is (= "CAPS\nmine" own) "the hole's own caps.txt wins")))))
+
+(deftest gopher-plus-requests-get-plain-gopher
+  ;; no_terms(words): a Gopher+ marker is not a search
+  (check-with {} ["/docs" "/docs\t+" "/docs\t$" "/docs\t!" "/docs\tburrows\t+"]
+    (fn [_ [plain plus dollar bang search]]
+      (is (= plain plus dollar bang) "answered as the plain menu")
+      (is (= ["/docs/deep/gopher-notes.txt"] (mapv :selector (gopher/parse-menu search)))
+          "words before the marker still search"))))
 
 (deftest serve-gophermap
   ;; rule ServeGophermap, Bucktooth gophermap semantics, Entry.glob_display
@@ -72,6 +117,18 @@
               (item port \1 "Nice Sub" "/mapped/sub")]
              (shape (gopher/parse-menu mapped)))
           "items, info lines (no comments, no '*' or '.' lines), then globs"))))
+
+(deftest redirect-url
+  ;; rule RedirectUrl, RedirectReply variant; failure cases: unsafe schemes
+  (check-with {} ["URL:https://example.org/a?b=1&c=\"x\"" "URL:javascript:alert(1)" "URL:data:text/html,hi"]
+    (fn [_ [page script data]]
+      (testing "a URL: selector gets an HTML page that redirects and links to the URL, escaped"
+        (is (str/includes? page "<!DOCTYPE html>"))
+        (is (str/includes? page "content=\"0;url=https://example.org/a?b=1&amp;c=&quot;x&quot;\""))
+        (is (str/includes? page "href=\"https://example.org/a?b=1&amp;c=&quot;x&quot;\"")))
+      (testing "schemes that could run script are not redirected"
+        (is (not-found? script))
+        (is (not-found? data))))))
 
 (deftest serve-document
   ;; rule ServeDocument, DocumentReply variant, config default
@@ -172,6 +229,12 @@
             "results read as a listing"))
       (testing "case and punctuation in the words are ignored"
         (is (= ["/docs/deep/gopher-notes.txt"] (found loud)))))))
+
+(deftest hole-search-html
+  ;; Search.matches: html documents are searched by their text
+  (check-with {} ["\thi"]
+    (fn [_ [found-html]]
+      (is (some #{"/page.html"} (found found-html))))))
 
 (deftest hole-search-max-typos
   ;; config max_typos = 0
