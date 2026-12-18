@@ -51,7 +51,8 @@
 (defn- check [port [menu hello search escape sub]]
   (let [item (fn [type name] {:type type :display name :selector (str "/" name)
                               :host "localhost" :port port})]
-    (is (= [(item \9 "blob") (item \0 "hello.txt") (item \1 "sub")]
+    (is (= [(item \9 "blob") (item \0 "hello.txt") (item \1 "sub")
+            {:type \7 :display "Search this directory" :selector "" :host "localhost" :port port}]
            (gopher/parse-menu menu)))
     (is (= "hi" hello))
     (is (= "hi" search))
@@ -91,7 +92,7 @@
         (-> (browser/step {:history []} (str "gopher://localhost:" port "/1/"))
             (gio/then (fn [s]
                        (is (= 1 (depth s)))
-                       (is (= ["blob" "hello.txt" "sub"] (map :display (peek (:history s)))))
+                       (is (= ["blob" "hello.txt" "sub" "Search this directory"] (map :display (peek (:history s)))))
                        (browser/step s "2")))
             (gio/then (fn [s]
                        (is (= 1 (depth s)) "text does not change the menu")

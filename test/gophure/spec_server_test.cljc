@@ -38,14 +38,20 @@
                 (item port \I "photo.png" "/photo.png")
                 (item port \g "pic.gif" "/pic.gif")
                 (item port \1 "portal" "/portal")
-                (item port \1 "rank" "/rank")]
+                (item port \1 "rank" "/rank")
+                (item port \7 "Search this directory" "")]
                (gopher/parse-menu root))))
       (testing "nested directories list too"
         (is (= [(item port \1 "deep" "/docs/deep")
-                (item port \0 "readme.txt" "/docs/readme.txt")]
+                (item port \0 "readme.txt" "/docs/readme.txt")
+                (item port \7 "Search this directory" "/docs")]
                (gopher/parse-menu docs))))
       (testing "links are listed by their own name; one leading outside the hole is not an entry"
-        (is (= [(item port \0 "visible" "/links/visible")] (gopher/parse-menu links)))))))
+        (is (= [(item port \0 "visible" "/links/visible")
+                (item port \7 "Search this directory" "/links")]
+               (gopher/parse-menu links))))
+      (testing "a listing ends with a search item for the directory itself"
+        (is (= \7 (:type (last (gopher/parse-menu docs)))))))))
 
 (deftest serve-gophermap
   ;; rule ServeGophermap, Bucktooth gophermap semantics, Entry.glob_display
@@ -72,6 +78,18 @@
               (item port \1 "Nice Sub" "/mapped/sub")]
              (shape (gopher/parse-menu mapped)))
           "items, info lines (no comments, no '*' or '.' lines), then globs"))))
+
+(deftest redirect-url
+  ;; rule RedirectUrl, RedirectReply variant; failure cases: unsafe schemes
+  (check-with {} ["URL:https://example.org/a?b=1&c=\"x\"" "URL:javascript:alert(1)" "URL:data:text/html,hi"]
+    (fn [_ [page script data]]
+      (testing "a URL: selector gets an HTML page that redirects and links to the URL, escaped"
+        (is (str/includes? page "<!DOCTYPE html>"))
+        (is (str/includes? page "content=\"0;url=https://example.org/a?b=1&amp;c=&quot;x&quot;\""))
+        (is (str/includes? page "href=\"https://example.org/a?b=1&amp;c=&quot;x&quot;\"")))
+      (testing "schemes that could run script are not redirected"
+        (is (not-found? script))
+        (is (not-found? data))))))
 
 (deftest serve-document
   ;; rule ServeDocument, DocumentReply variant, config default

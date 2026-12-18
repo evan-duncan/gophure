@@ -62,9 +62,12 @@
                      :host     host
                      :port     port}))
 
-(defn- listing [root dir opts]
-  (str/join (for [path (listed-children root dir)]
-              (entry-line root path (item-type path) (peek (str/split path #"/")) opts))))
+(defn- listing
+  "One item per listed child, then a search item for the directory itself."
+  [root dir opts]
+  (str (str/join (for [path (listed-children root dir)]
+                   (entry-line root path (item-type path) (peek (str/split path #"/")) opts)))
+       (entry-line root dir \7 "Search this directory" opts)))
 
 (defn- glob->regex [glob]
   (re-pattern (str "^"
@@ -216,13 +219,33 @@
   (str (gopher/menu-line {:type \3 :display msg :selector "" :host "error.host" :port 1})
        ".\r\n"))
 
+(defn- html-escape [s]
+  (str/escape s {\& "&amp;" \< "&lt;" \> "&gt;" \" "&quot;" \' "&#39;"}))
+
+(defn- redirect
+  "An HTML page sending a client that cannot follow URL: links on to url.
+  Only well-known schemes are linked, so a crafted selector cannot make the
+  page run script (javascript:, data:)."
+  [url]
+  (when (re-find #"(?i)^(https?|ftp|gophers?|gemini|mailto):" url)
+    (let [url (html-escape url)]
+      (str "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">"
+           "<meta http-equiv=\"refresh\" content=\"0;url=" url "\">"
+           "<title>Leaving Gopherspace</title></head>\n"
+           "<body><p>This link leaves Gopherspace: <a href=\"" url "\">" url "</a></p></body></html>\n"))))
+
 (defn- respond
   "What to send for a request line: a string, or {:file path}. Search words
-  follow a tab; a directory answers them with a search, a document ignores them."
+  follow a tab; a directory answers them with a search, a document ignores them.
+  A URL: selector gets a redirect page."
   [root request {:keys [unlisted-entries-fetchable] :as opts}]
   (let [[selector words] (str/split request #"\t" 2)
-        path             (resolve-selector root selector)]
-    (cond (or (nil? path)
+        path             (resolve-selector root selector)
+        page             (when (str/starts-with? selector "URL:") (redirect (subs selector 4)))]
+    (cond page
+          page
+
+          (or (nil? path)
               (and (unlisted? (requested-path selector)) (not unlisted-entries-fetchable)))
           (error "Not found")
 

@@ -98,7 +98,7 @@ enum Notice {
 -- What the server sends back for one request.
 entity Reply {
     client: GopherClient
-    kind: MenuReply | DocumentReply | ErrorReply
+    kind: MenuReply | DocumentReply | RedirectReply | ErrorReply
 }
 
 variant MenuReply : Reply {
@@ -107,6 +107,10 @@ variant MenuReply : Reply {
 
 variant DocumentReply : Reply {
     entry: Entry
+}
+
+variant RedirectReply : Reply {
+    url: String
 }
 
 variant ErrorReply : Reply {
@@ -162,10 +166,13 @@ config {
 ------------------------------------------------------------
 
 -- Selectors resolve through normalised(selector): leading slashes are dropped
--- and "." / ".." steps and links are resolved.
+-- and "." / ".." steps and links are resolved. redirects(selector) holds when
+-- RedirectUrl answers it: the selector starts with "URL:" and the rest
+-- is_web_safe.
 
 rule ServeGophermap {
     when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
@@ -199,6 +206,7 @@ rule ServeGophermap {
 
 rule ServeListing {
     when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
@@ -213,13 +221,16 @@ rule ServeListing {
     @guidance
         -- listing is one item per listed child, sorted by name, typed by
         -- kind (directory -> menu, gif -> gif, image -> image, text -> text,
-        -- binary -> binary) and pointing at this hole's host and port.
+        -- binary -> binary) and pointing at this hole's host and port,
+        -- followed by one search item for the directory itself, so clients
+        -- can find AnswerSearch without a gophermap naming it.
         -- Kind comes from the name for images and from the content otherwise:
         -- a file whose start holds no NUL byte is text.
 }
 
 rule AnswerSearch {
     when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
@@ -237,8 +248,25 @@ rule AnswerSearch {
         -- never appear. See hole-search.allium.
 }
 
+rule RedirectUrl {
+    when: SelectorRequested(client, selector, words?)
+    requires: redirects(selector)
+    ensures: RedirectReply.created(client: client, url: selector after "URL:")
+
+    @guidance
+        -- An "h" item whose selector is "URL:" and a URL points outside
+        -- Gopherspace. A client that cannot follow it sends the selector
+        -- here and gets an HTML page that redirects to the URL and links to
+        -- it, the URL escaped. is_web_safe allows only http, https, ftp,
+        -- gopher, gophers, gemini and mailto, so a crafted selector cannot
+        -- make the page run script. Other URL: selectors are looked up as
+        -- entries like any selector. This rule wins over an entry of the
+        -- same name.
+}
+
 rule ServeDocument {
     when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
@@ -248,6 +276,7 @@ rule ServeDocument {
 
 rule RejectUnknownSelector {
     when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
     requires:
         not exists entry

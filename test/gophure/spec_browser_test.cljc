@@ -95,3 +95,12 @@
            (is (str/includes? out "Error:") "a failed start fetch is reported")
            (is (str/includes? out "readme.txt") "the session continues after the failure")
            (is (not (str/includes? out "Search docs")) "nothing after q is handled"))))))
+
+(deftest serve-command-line
+  ;; config max_typos from the serve command; not otherwise in the spec
+  (let [serve-args #'core/serve-args]
+    (is (= {:positional ["dir" "7070"] :hide? true :max-typos 2}
+           (serve-args ["dir" "--max-typos" "2" "7070" "--hide-unlisted"])))
+    (is (= {:positional ["dir"]} (serve-args ["dir"])))
+    (is (str/includes? (with-out-str (core/-main "serve" "dir" "--max-typos" "lots"))
+                       "--max-typos needs a whole number"))))

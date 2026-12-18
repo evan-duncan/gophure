@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file. This change
 
 ## [Unreleased]
 ### Added
+- Server: generated listings end with a search item for the directory.
+- Server: a `URL:` selector gets an HTML page redirecting to the URL, for clients that cannot follow it themselves.
+- Server: `--max-typos n` sets how fuzzy searches are.
 - Server: a `gophermap` file in a directory serves as its menu, with Bucktooth globs, the `?` type and `gophertag` names.
 - Server: type 7 searches over a directory's file names and text, fuzzy and ranked.
 - Server: `--hide-unlisted` refuses dotfiles, gophermaps and gophertags even by selector.
