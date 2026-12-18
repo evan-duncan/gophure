@@ -15,6 +15,9 @@
 (defn dir? [p]
   (.isDirectory (fs/statSync p)))
 
+(defn read-text [p]
+  (fs/readFileSync p "utf8"))
+
 (defn list-dir [p]
   (sort (fs/readdirSync p)))
 
