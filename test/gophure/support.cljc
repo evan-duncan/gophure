@@ -103,7 +103,11 @@
                          ["mapped/sub/gophertag" "Nice Sub"]
                          ["mapped/sub/x.txt" "x"]
                          ["mapped/plain/y.txt" "y"]
-                         ["portal/gophermap" portal-gophermap]]]
+                         ["portal/gophermap" portal-gophermap]
+                         ;; For ranking: a name hit, repeated text hits, a typo.
+                         ["rank/z-tunnels.txt" "nothing here"]
+                         ["rank/a.txt" "tunnels tunnels tunnels"]
+                         ["rank/m.txt" "one tunels"]]]
       (write! (str root "/" p) content))
     (write! outside "outside the hole")
     (mkdirs! (str root "/links"))

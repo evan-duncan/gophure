@@ -1,0 +1,100 @@
+-- allium: 3
+-- hole-search.allium
+
+-- Scope: HoleSearch, how a Gophure hole answers a type 7 search. It defines
+-- HoleSearch.results(scope, words, host, port), deferred from gophure.allium,
+-- where the AnswerSearch rule decides when a search happens.
+-- Includes:
+--   - Which files a search finds: by name, and text documents by content
+--   - Fuzzy matching and the rank that orders the results
+--   - How each match shows in the menu, and the reply when nothing matches
+-- Excludes:
+--   - Whether the search walks the hole or reads an index: both must give
+--     the same results (see @guidance on Search)
+--   - Choosing between a search, a menu and a document (gophure.allium)
+
+use "./gophure.allium" as gophure
+
+------------------------------------------------------------
+-- Value Types
+------------------------------------------------------------
+
+-- One search: the directory it covers, the words the client sent, and the
+-- address its items point at. `results` is HoleSearch.results: the
+-- equivalent of a directory listing of the files that match, best first.
+value Search {
+    scope: gophure/Entry
+    words: String
+    host: String
+    port: Integer
+
+    -- The words, lower-cased and split on whitespace and punctuation.
+    terms: search_terms(words)
+
+    -- Every entry listed beneath scope, at any depth: each directory's listed
+    -- children, then what is beneath them. Only listed directories are
+    -- searched, so nothing beneath an unlisted directory appears. A link back
+    -- to a directory the walk is already inside is not followed again, so
+    -- cycles end. The scope itself is never a candidate.
+    candidates: listed_descendants(scope)
+
+    -- A match is a file, never a directory, that holds every term, fuzzily,
+    -- in its name or, for a text document, in its text. Terms may be found
+    -- in different places. Directories are searched through, not matched.
+    matches: candidates where kind != directory and terms.all(t =>
+        fuzzy_matches(t, name, config.max_typos)
+        or (exists text and fuzzy_matches(t, text, config.max_typos)))
+
+    -- The matches, highest rank first.
+    ranked: ranked_by_score(matches, terms, config.max_typos)
+
+    results:
+        if matches.count = 0: [no_matches_item(terms)]
+        else: search_items(ranked, scope, host, port)
+
+    invariant MatchesAreListed {
+        matches.all(m => not m.is_unlisted)
+    }
+
+    invariant EveryMatchIsRanked {
+        ranked.count = matches.count
+    }
+
+    invariant ResultsNeverEmpty {
+        results.count > 0
+    }
+
+    @guidance
+        -- fuzzy_matches(term, text, max_typos): case ignored, and text split
+        -- into words the same way as the search words. The term
+        -- matches a word in the text that equals it, starts with it, or is
+        -- within max_typos edits of it (insert, delete, substitute or swap
+        -- two neighbouring letters). Terms shorter than four letters allow
+        -- no typos, so short words do not match everything.
+        -- ranked_by_score orders by a score summed over the terms. For each
+        -- term the best kind of hit counts: exact beats prefix beats a typo,
+        -- and fewer typos beat more. A hit in the name is worth more than a
+        -- hit in the text. Repeated hits in the text add to the score with
+        -- diminishing returns, so a long document does not win by length
+        -- alone. Equal scores keep tree order (each directory's entries by
+        -- name, a directory before what is beneath it), so results are
+        -- stable from one search to the next.
+        -- search_items gives one item per match, in rank order, as a listing
+        -- gives it: typed by kind, displaying the match's path from scope
+        -- (such as "deep/gopher-notes.txt") and pointing at host and port.
+        -- no_matches_item is one info item reading "No matches for: " and
+        -- the terms, so the client always gets a menu it can show.
+        -- Walking the hole and reading every text document on each search is
+        -- simple but its cost grows with the hole. An index of listed entry
+        -- names and text words, kept up to date as the operator changes the
+        -- hole, gives the same results for less.
+}
+
+------------------------------------------------------------
+-- Config
+------------------------------------------------------------
+
+config {
+    -- The most edits a term may be from a word and still match it.
+    max_typos: Integer = 1
+}

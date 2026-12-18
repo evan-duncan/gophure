@@ -4,7 +4,7 @@ A Gopher ([RFC 1436](https://www.rfc-editor.org/rfc/rfc1436)) client and server 
 
 ## Usage
 
-Serve a directory. Menus list each directory; files are sent as-is. Dotfiles, `gophermap` and `gophertag` files are never listed, but clients can still fetch them by selector unless you pass `--hide-unlisted`. A search (type 7) sent to a directory lists everything beneath it whose name holds every search word. Request lines over 1 KiB are refused.
+Serve a directory. Menus list each directory; files are sent as-is. Dotfiles, `gophermap` and `gophertag` files are never listed, but clients can still fetch them by selector unless you pass `--hide-unlisted`. A search (type 7) sent to a directory lists the files beneath it that hold every search word in their name or, for text files, their contents, best match first. Matching is fuzzy: case is ignored, a word may match the start of a longer one, and words of four letters or more may be one typo off. Request lines over 1 KiB are refused.
 
     $ clojure -M -m gophure.core serve ./public 7070 my.host.name
 

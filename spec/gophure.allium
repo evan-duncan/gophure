@@ -44,6 +44,7 @@ external entity Entry {
     is_gophermap: Boolean       -- a file named "gophermap"
     is_gophertag: Boolean       -- a file named "gophertag"
     tag: String?                -- a directory's readable name, from its gophertag
+    text: String?               -- a text document's content
 
     children: Entry with parent = this
     gophermap: children where is_gophermap
@@ -231,9 +232,9 @@ rule AnswerSearch {
 
     @guidance
         -- A type 7 item pointing at a directory searches everything listed
-        -- under it, at any depth; unlisted entries never appear. Matches are
-        -- typed by kind like a listing. An index kept up to date with the hole
-        -- suits this; searching the disk on every request does not scale.
+        -- under it, at any depth, by name and by text, fuzzily, and replies
+        -- with a listing of the matches ranked best first. Unlisted entries
+        -- never appear. See hole-search.allium.
 }
 
 rule ServeDocument {
@@ -438,10 +439,4 @@ surface CommandLine {
 -- Deferred Specifications
 ------------------------------------------------------------
 
-deferred HoleSearch.results    -- see: hole-search.allium (not yet written)
-
-------------------------------------------------------------
--- Open Questions
-------------------------------------------------------------
-
-open question "Hole search: does it match entry names only, or names and text content? How are results ranked?"
+deferred HoleSearch.results    -- see: hole-search.allium
