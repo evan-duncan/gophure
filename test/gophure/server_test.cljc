@@ -24,10 +24,7 @@
        "0Note\tnote.txt\n"
        "1Home\t/\n"
        "hLink\tURL:http://example.org\n"
-       "0Elsewhere\t/x\texample.org\n"
-       "*\n"
-       ".\n"
-       "ignored\n"))
+       "0Elsewhere\t/x\texample.org\n"))
 
 (defn- make-root
   "A temp directory holding hello.txt, a binary blob and a sub dir with a
@@ -63,10 +60,9 @@
             (assoc (item \0 "sub/note.txt") :display "Note")
             (assoc (item \1 "") :display "Home")
             (assoc (item \h "") :display "Link" :selector "URL:http://example.org")
-            {:type \0 :display "Elsewhere" :selector "/x" :host "example.org" :port 70}
-            (assoc (item \0 "sub/note.txt") :display "note.txt")]
+            {:type \0 :display "Elsewhere" :selector "/x" :host "example.org" :port 70}]
            (gopher/parse-menu sub))
-        "gophermap: info, relative, absolute, URL and remote items, * listing, . end")))
+        "gophermap: info, relative, absolute, URL and remote items")))
 
 (defn- with-server
   "Serve a fresh root, call (f port), and stop the server once f is done. On

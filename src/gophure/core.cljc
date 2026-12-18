@@ -8,7 +8,10 @@
 
 (def usage
   "Usage:
-  gophure serve [dir] [port] [host]   serve dir (default .) on port (default 70)
+  gophure serve [dir] [port] [host] [--hide-unlisted]
+                                      serve dir (default .) on port (default 70);
+                                      --hide-unlisted refuses dotfiles, gophermaps
+                                      and gophertags even by direct selector
   gophure get <gopher-url>            fetch a URL and print it
   gophure browse <gopher-url>         browse menus interactively")
 
@@ -24,10 +27,12 @@
 
 (defn -main [& [cmd & args]]
   (case cmd
-    "serve"  (let [[dir port host] args]
+    "serve"  (let [hide?           (some #{"--hide-unlisted"} args)
+                   [dir port host] (remove #{"--hide-unlisted"} args)]
                (server/start (or dir ".")
-                             {:port (if port (parse-long port) gopher/default-port)
-                              :host (or host "localhost")})
+                             {:port                       (if port (parse-long port) gopher/default-port)
+                              :host                       (or host "localhost")
+                              :unlisted-entries-fetchable (not hide?)})
                #?(:clj @(promise)))
     "get"    (let [url (first args)]
                (io/then (client/fetch-url url) #(show (:type (gopher/parse-url url)) %)))
