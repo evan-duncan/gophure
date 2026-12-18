@@ -7,6 +7,8 @@ All notable changes to this project will be documented in this file. This change
 - Server: a `URL:` selector gets an HTML page redirecting to the URL, for clients that cannot follow it themselves.
 - Server: `--max-typos n` sets how fuzzy searches are.
 - Server: logs each request to stderr.
+- Server: listings type html, sound, video, documents, BinHex and uuencoded files by extension; html is searched by its text.
+- Server: serves a generated `caps.txt` unless the hole has one.
 - Server: `--bind addr`, `--user name` (drop privileges after binding) and `--max-connections n`.
 - Server: stops gracefully on SIGINT and SIGTERM; `gophure.server/stop` does the same for library use.
 - Server: a `gophermap` file in a directory serves as its menu, with Bucktooth globs, the `?` type and `gophertag` names.
@@ -25,6 +27,9 @@ All notable changes to this project will be documented in this file. This change
 - Server: a request line over 1 KiB is refused instead of cut short.
 
 ### Fixed
+- Server: a Gopher+ request (`\t+`, `\t!`, `\t$`) to a directory gets its menu instead of a search matching every file.
+- Server: a file whose name holds a tab or line break no longer breaks its directory's menu.
+- Client: text ending in a `.` line has `..`-escaped lines restored.
 - Server: a request line must arrive within 10 seconds in all, not just 10 seconds between bytes.
 - Server: an error while answering, such as an unreadable file, gets an error reply instead of crashing the Node server.
 - Server: a link leading outside the served directory is no longer listed.

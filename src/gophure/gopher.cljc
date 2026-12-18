@@ -49,6 +49,11 @@
        (encode (str "/" type selector))))
 
 (defn text
-  "Drop the \".\" line that ends a text response, if the server sent one."
+  "A text response as the document it carries. When the server ended it with
+  a \".\" line, as RFC 1436 asks, that line goes and the \"..\" a server
+  writes for a line starting with \".\" goes back to \".\". A response
+  without the \".\" line is sent as-is, so it is left as-is."
   [s]
-  (str/replace s #"\r?\n\.\r?\n$" "\n"))
+  (if-let [[_ body] (re-find #"(?s)^(.*\n)?\.\r?\n$" s)]
+    (str/replace (str body) #"(?m)^\.\." ".")
+    s))

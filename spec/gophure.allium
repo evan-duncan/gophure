@@ -35,22 +35,24 @@ external entity Hole {
 
 -- A file or directory inside the hole. The operator manages these on disk.
 -- Only paths that resolve inside the hole are entries: a ".." step or a link
--- that leads outside the hole names no entry.
+-- that leads outside the hole names no entry. A name holding a tab or line
+-- break is never listed: it would break its menu line.
 external entity Entry {
     hole: Hole
     parent: Entry?
     name: String
     selector: String            -- the entry's path from the hole's root
-    kind: directory | gif | image | text | binary
+    kind: directory | gif | image | html | sound | movie | document
+        | binhex | uuencoded | text | binary
     is_hidden: Boolean          -- name starts with "."
     is_gophermap: Boolean       -- a file named "gophermap"
     is_gophertag: Boolean       -- a file named "gophertag"
     tag: String?                -- a directory's readable name, from its gophertag
-    text: String?               -- a text document's content
+    text: String?               -- a text or html document's content
 
     children: Entry with parent = this
     gophermap: children where is_gophermap
-    listed_children: children where not is_unlisted
+    listed_children: children where not is_unlisted and not has_tab_or_line_break(name)
 
     -- Never shown in a generated listing or glob. An entry a gophermap simply
     -- leaves out is not unlisted in this sense.
@@ -100,7 +102,7 @@ enum Notice {
 -- What the server sends back for one request.
 entity Reply {
     client: GopherClient
-    kind: MenuReply | DocumentReply | RedirectReply | ErrorReply
+    kind: MenuReply | DocumentReply | RedirectReply | CapsReply | ErrorReply
 }
 
 variant MenuReply : Reply {
@@ -114,6 +116,8 @@ variant DocumentReply : Reply {
 variant RedirectReply : Reply {
     url: String
 }
+
+variant CapsReply : Reply {}
 
 variant ErrorReply : Reply {
     message: String
@@ -170,7 +174,9 @@ config {
 -- Selectors resolve through normalised(selector): leading slashes are dropped
 -- and "." / ".." steps and links are resolved. redirects(selector) holds when
 -- RedirectUrl answers it: the selector starts with "URL:" and the rest
--- is_web_safe.
+-- is_web_safe. no_terms(words) holds when the words are absent or hold no
+-- search term (see HoleSearch: Search.terms), such as the "+", "!" or "$" a
+-- Gopher+ client sends; such a request is answered as plain Gopher.
 
 rule ServeGophermap {
     when: SelectorRequested(client, selector, words?)
@@ -179,7 +185,7 @@ rule ServeGophermap {
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
     requires: entry.kind = directory
-    requires: words = null
+    requires: no_terms(words)
     requires: entry.gophermap.count > 0
     ensures: MenuReply.created(
         client: client,
@@ -213,7 +219,7 @@ rule ServeListing {
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
     requires: entry.kind = directory
-    requires: words = null
+    requires: no_terms(words)
     requires: entry.gophermap.count = 0
     ensures: MenuReply.created(
         client: client,
@@ -222,12 +228,17 @@ rule ServeListing {
 
     @guidance
         -- listing is one item per listed child, sorted by name, typed by
-        -- kind (directory -> menu, gif -> gif, image -> image, text -> text,
-        -- binary -> binary) and pointing at this hole's host and port,
+        -- kind (directory -> menu, gif -> gif, image -> image, html -> html,
+        -- sound -> sound, movie -> movie, document -> document, binhex ->
+        -- binhex, uuencoded -> uuencoded, text -> text, binary -> binary)
+        -- and pointing at this hole's host and port,
         -- followed by one search item for the directory itself, so clients
         -- can find AnswerSearch without a gophermap naming it.
-        -- Kind comes from the name for images and from the content otherwise:
-        -- a file whose start holds no NUL byte is text.
+        -- Kind comes from the name's extension when it names one (.gif;
+        -- .png, .jpg, .svg and other images; .html; .mp3, .ogg and other
+        -- sound; .mp4, .webm and other movies; .pdf, .epub and other
+        -- documents; .hqx; .uue) and from the content otherwise: a file
+        -- whose start holds no NUL byte is text, any other is binary.
 }
 
 rule AnswerSearch {
@@ -237,7 +248,7 @@ rule AnswerSearch {
     requires: exists entry
     requires: config.unlisted_entries_fetchable or not entry.is_unlisted
     requires: entry.kind = directory
-    requires: words != null
+    requires: not no_terms(words)
     ensures: MenuReply.created(
         client: client,
         items: HoleSearch.results(entry, words, hole.host, hole.port)
@@ -266,6 +277,20 @@ rule RedirectUrl {
         -- same name.
 }
 
+rule ServeCaps {
+    when: SelectorRequested(client, selector, words?)
+    requires: not redirects(selector)
+    requires: normalised(selector) = "caps.txt"
+    requires: not exists Entry{hole: hole, selector: "caps.txt"}
+    ensures: CapsReply.created(client: client)
+
+    @guidance
+        -- caps.txt tells clients how selectors work here: "/" between
+        -- steps, "." and ".." as the current and parent directory, a leading
+        -- "/" optional, UTF-8 text. A caps.txt the operator puts in the hole
+        -- is served instead, like any document.
+}
+
 rule ServeDocument {
     when: SelectorRequested(client, selector, words?)
     requires: not redirects(selector)
@@ -280,6 +305,7 @@ rule RejectUnknownSelector {
     when: SelectorRequested(client, selector, words?)
     requires: not redirects(selector)
     let entry = Entry{hole: hole, selector: normalised(selector)}
+    requires: normalised(selector) != "caps.txt" or exists entry
     requires:
         not exists entry
         or (entry.is_unlisted and not config.unlisted_entries_fetchable)
@@ -431,6 +457,12 @@ surface GopherService {
 
     provides:
         SelectorRequested(client, selector, words?)
+
+    @guidance
+        -- Text documents are sent as they are on disk, without the "." line
+        -- RFC 1436 ends text with: a server cannot tell a text download from
+        -- a binary one, and changing the bytes would corrupt a file a client
+        -- saves. The client accepts text either way.
 
     @guarantee RepliesStayInsideTheHole
         -- No selector reaches a file outside the hole, whether through ".."

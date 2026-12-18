@@ -19,6 +19,11 @@
   (is (= "gopher://example.org:7070/0/a%20b.txt"
          (gopher/url {:host "example.org" :port 7070 :type \0 :selector "/a b.txt"}))))
 
+(deftest text-replies
+  (is (= "a\r\n.b\r\n" (gopher/text "a\r\n..b\r\n.\r\n")) "the \".\" line goes and \"..\" is undone")
+  (is (= "" (gopher/text ".\r\n")) "an empty document")
+  (is (= "..raw\n" (gopher/text "..raw\n")) "text without the \".\" line is left as-is"))
+
 (def ^:private gophermap
   (str "Welcome\r\n"
        "0Note\tnote.txt\n"

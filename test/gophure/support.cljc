@@ -108,7 +108,16 @@
                          ;; For ranking: a name hit, repeated text hits, a typo.
                          ["rank/z-tunnels.txt" "nothing here"]
                          ["rank/a.txt" "tunnels tunnels tunnels"]
-                         ["rank/m.txt" "one tunels"]]]
+                         ["rank/m.txt" "one tunels"]
+                         ;; One file per kind known by extension, and a name
+                         ;; no menu line can hold.
+                         ["kinds/song.mp3" [0]]
+                         ["kinds/film.webm" [0]]
+                         ["kinds/paper.pdf" [0]]
+                         ["kinds/drawing.svg" "<svg/>"]
+                         ["kinds/old.hqx" "x"]
+                         ["kinds/mail.uue" "x"]
+                         ["kinds/tab\tname.txt" "x"]]]
       (write! (str root "/" p) content))
     (write! outside "outside the hole")
     (mkdirs! (str root "/links"))

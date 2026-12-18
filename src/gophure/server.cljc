@@ -5,12 +5,21 @@
             [gophure.gopher :as gopher]
             [gophure.impl.server :as impl]))
 
-(defn- item-type [path]
-  (cond (impl/dir? path)                                     \1
-        (re-find #"(?i)\.gif$" path)                         \g
-        (re-find #"(?i)\.(png|jpe?g|bmp|webp|tiff?)$" path)  \I
-        (impl/text? path)                                    \0
-        :else                                                \9))
+(defn- item-type
+  "A file's item type: by its extension when that names a kind, else text
+  when its start holds no NUL byte, else binary."
+  [path]
+  (cond (impl/dir? path)                                                 \1
+        (re-find #"(?i)\.gif$" path)                                     \g
+        (re-find #"(?i)\.(png|jpe?g|bmp|webp|tiff?|svg)$" path)          \I
+        (re-find #"(?i)\.x?html?$" path)                                 \h
+        (re-find #"(?i)\.(mp3|ogg|oga|opus|flac|wav|m4a|aac|mid)$" path) \s
+        (re-find #"(?i)\.(mp4|m4v|mkv|webm|avi|mov|mpe?g|ogv)$" path)   \;
+        (re-find #"(?i)\.(pdf|ps|epub|docx?|odt|rtf)$" path)            \d
+        (re-find #"(?i)\.hqx$" path)                                     \4
+        (re-find #"(?i)\.uue?$" path)                                    \6
+        (impl/text? path)                                                \0
+        :else                                                            \9))
 
 (defn- inside
   "The real path of p when it exists inside root (following .. and links),
@@ -42,11 +51,15 @@
                                  (str/split selector #"/")))))
 
 (defn- listed-children
-  "Paths of dir's listed children, sorted by name."
+  "Paths of dir's listed children, sorted by name. A name holding a tab or
+  line break is left out: it would break its menu line, and no request line
+  could name it."
   [root dir]
   (for [name  (impl/list-dir dir)
         :let  [path (str dir "/" name)]
-        :when (and (not (unlisted? path)) (inside root path))]
+        :when (and (not (unlisted? path))
+                   (not (re-find #"[\t\r\n]" name))
+                   (inside root path))]
     path))
 
 (defn- tag
@@ -205,7 +218,7 @@
                            (let [type (item-type path)
                                  name (peek (str/split path #"/"))]
                              (when-let [s (score max-typos terms name
-                                                 (when (= \0 type) (impl/read-text path)))]
+                                                 (when (#{\0 \h} type) (impl/read-text path)))]
                                {:path path :type type :score s}))))
                    (sort-by :score >))]
     (str (if (seq found)
@@ -234,11 +247,30 @@
            "<title>Leaving Gopherspace</title></head>\n"
            "<body><p>This link leaves Gopherspace: <a href=\"" url "\">" url "</a></p></body></html>\n"))))
 
+(def ^:private caps
+  "What caps.txt tells clients about this server's selectors, served when the
+  hole has no caps.txt of its own. The keys' spelling is the format's own."
+  (str/join "\r\n" ["CAPS"
+                     ""
+                     "CapsVersion=1"
+                     "ExpireCapsAfter=3600"
+                     ""
+                     "PathDelimeter=/"
+                     "PathIdentity=."
+                     "PathParent=.."
+                     "PathParentDouble=FALSE"
+                     "PathKeepPreDelimeter=FALSE"
+                     ""
+                     "ServerSoftware=gophure"
+                     "ServerDefaultEncoding=utf-8"
+                     ""]))
+
 (defn- respond
   "What to send for a request line: {:status s :body string} or
   {:status s :file path}, where status names the outcome for the log. Search
   words follow a tab; a directory answers them with a search, a document
-  ignores them. A URL: selector gets a redirect page."
+  ignores them. A URL: selector gets a redirect page, and caps.txt, unless the
+  hole has one, describes the server."
   [root request {:keys [unlisted-entries-fetchable] :as opts}]
   (let [[selector words] (str/split request #"\t" 2)
         path             (resolve-selector root selector)
@@ -246,13 +278,18 @@
     (cond page
           {:status "redirect" :body page}
 
+          (and (nil? path) (= "/caps.txt" (requested-path selector)))
+          {:status "caps" :body caps}
+
           (or (nil? path)
               (and (unlisted? (requested-path selector)) (not unlisted-entries-fetchable)))
           {:status "not-found" :body (error "Not found")}
 
-          (not (impl/dir? path))  {:status "file" :file path}
-          (str/blank? words)      {:status "menu" :body (menu root path opts)}
-          :else                   {:status "search" :body (search root path words opts)})))
+          (not (impl/dir? path))          {:status "file" :file path}
+          ;; No search terms is a menu request. That covers a Gopher+
+          ;; client's "\t+", "\t!" or "\t$", answered as plain Gopher.
+          (empty? (words-of (str words))) {:status "menu" :body (menu root path opts)}
+          :else                           {:status "search" :body (search root path words opts)})))
 
 (defn- loggable
   "s quoted, with quotes, backslashes and control characters escaped, so a
