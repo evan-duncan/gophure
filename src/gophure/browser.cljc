@@ -84,7 +84,7 @@ Text prints to the screen. Other files are saved to the current directory.")
                         (println (render (peek (:history state))))
                         state)
                       (do (println "Nothing to go back to.") state))
-      (str/starts-with? line "gopher://")
+      (re-find #"(?i)^gopher://" line)
       (open state (gopher/parse-url line) nil)
       n             (if-let [item (get (filterv link? menu) (dec (parse-long n)))]
                       (open state item query)

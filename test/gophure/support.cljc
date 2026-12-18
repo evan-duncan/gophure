@@ -108,6 +108,8 @@
     (write! outside "outside the hole")
     (mkdirs! (str root "/links"))
     (symlink! (str root "/links/escape") outside)
+    (symlink! (str root "/links/visible") (str root "/.secret"))
+    (symlink! (str root "/links/.alias") (str root "/hello.txt"))
     root))
 
 ;; Running against a live server. On Node each of these returns an async test

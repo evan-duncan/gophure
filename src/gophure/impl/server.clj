@@ -32,26 +32,27 @@
       (not-any? zero? (take n buf)))))
 
 (defn- read-request
-  "Read the request line, capped at 1 KiB so a client cannot exhaust memory."
+  "Read the request line, or nil when it runs past 1 KiB. The cap keeps a
+  client from exhausting memory; a longer line is refused, not cut short."
   [^InputStream in]
   (let [buf (ByteArrayOutputStream.)]
     (loop []
       (let [b (.read in)]
-        (when-not (or (neg? b) (= b 10) (>= (.size buf) 1024))
-          (.write buf b)
-          (recur))))
-    (str/replace (String. (.toByteArray buf) "UTF-8") #"\r$" "")))
+        (cond (or (neg? b) (= b 10)) (str/replace (String. (.toByteArray buf) "UTF-8") #"\r$" "")
+              (>= (.size buf) 1024)  nil
+              :else                  (do (.write buf b) (recur)))))))
 
 (defn- handle [^Socket sock respond port]
   (with-open [sock sock]
     (try
       (.setSoTimeout sock 10000)
-      (let [res (respond (read-request (.getInputStream sock)) port)
-            out (.getOutputStream sock)]
-        (if (string? res)
-          (.write out (.getBytes ^String res "UTF-8"))
-          (io/copy (io/file (:file res)) out))
-        (.flush out))
+      (when-let [request (read-request (.getInputStream sock))]
+        (let [res (respond request port)
+              out (.getOutputStream sock)]
+          (if (string? res)
+            (.write out (.getBytes ^String res "UTF-8"))
+            (io/copy (io/file (:file res)) out))
+          (.flush out)))
       (catch IOException _ nil))))
 
 (defn listen

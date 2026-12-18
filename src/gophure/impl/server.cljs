@@ -38,14 +38,19 @@
     (.on sock "data"
          (fn [chunk]
            ;; Cap the request line at 1 KiB so a client cannot exhaust memory.
+           ;; A longer line is refused (the connection closes), not cut short.
            (let [s (swap! buf str chunk)
-                 i (or (str/index-of s "\n") (when (>= (count s) 1024) 1024))]
-             (when i
-               (.removeAllListeners sock "data")
-               (let [res (respond (str/replace (subs s 0 i) #"\r$" "") port)]
-                 (if (string? res)
-                   (.end sock res)
-                   (.pipe (fs/createReadStream (:file res)) sock)))))))))
+                 i (str/index-of s "\n")]
+             (cond
+               (and i (<= i 1024))
+               (do (.removeAllListeners sock "data")
+                   (let [res (respond (str/replace (subs s 0 i) #"\r$" "") port)]
+                     (if (string? res)
+                       (.end sock res)
+                       (.pipe (fs/createReadStream (:file res)) sock))))
+
+               (> (count s) 1024)
+               (.destroy sock)))))))
 
 (defn listen
   "Listen on port (0 picks a free one) and answer each request line with

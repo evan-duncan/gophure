@@ -55,10 +55,12 @@
   ;; rules EnterUrl, OpenMenu (failure: text does not open a menu), GoBack, Quit
   (s/with-server {}
     (fn [port]
-      (-> (s/run-steps {:history []} [(url port "/1/portal") (url port "/1/docs") "2" "b"])
+      (-> (s/run-steps {:history []} [(url port "/1/portal")
+                                                 (str/replace (url port "/1/docs") "gopher" "GOPHER")
+                                                 "2" "b"])
           (gio/then
            (fn [{:keys [state]}]
-             (is (= 1 (count (:history state))) "text did not add a menu; back removed one")
+             (is (= 1 (count (:history state))) "an upper-case URL opened a menu; text did not add one; back removed one")
              (is (= "Search docs" (:display (first (s/menu-of state)))))
              (s/capture #(browser/step state "q") (fn [result _] result))))
           (gio/then

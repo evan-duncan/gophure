@@ -3,7 +3,10 @@ All notable changes to this project will be documented in this file. This change
 
 ## [Unreleased]
 ### Added
-- Server: a `gophermap` file in a directory serves as its menu.
+- Server: a `gophermap` file in a directory serves as its menu, with Bucktooth globs, the `?` type and `gophertag` names.
+- Server: type 7 searches over a directory's names.
+- Server: `--hide-unlisted` refuses dotfiles, gophermaps and gophertags even by selector.
+- An Allium spec (`spec/gophure.allium`) and tests generated from it.
 - Interactive menu browsing: `gophure browse <url>`.
 - Node.js support: the client, server and CLI now run on ClojureScript.
 - Gopher server that serves a directory tree.
@@ -13,3 +16,8 @@ All notable changes to this project will be documented in this file. This change
 ### Changed
 - Build with deps.edn instead of Leiningen.
 - Use plain Java sockets instead of aleph, gloss and manifold.
+- Server: a request line over 1 KiB is refused instead of cut short.
+
+### Fixed
+- Server: a link leading outside the served directory is no longer listed.
+- Browser: `GOPHER://` URLs in upper case open.

@@ -24,10 +24,22 @@
   (inside root (str root "/" (str/replace selector #"^/+" ""))))
 
 (defn- unlisted?
-  "Never shown in a generated listing, glob or search."
+  "Never shown in a generated listing, glob or search. Judged by the entry's
+  own name, so a link is judged by its name, not its target's."
   [path]
-  (let [name (peek (str/split path #"/"))]
+  (let [name (or (peek (str/split path #"/")) "")]
     (or (str/starts-with? name ".") (#{"gophermap" "gophertag"} name))))
+
+(defn- requested-path
+  "The selector with \".\" and \"..\" resolved by name, as a path from root."
+  [selector]
+  (str "/" (str/join "/" (reduce (fn [segments s]
+                                   (case s
+                                     ("" ".") segments
+                                     ".."     (if (seq segments) (pop segments) segments)
+                                     (conj segments s)))
+                                 []
+                                 (str/split selector #"/")))))
 
 (defn- listed-children
   "Paths of dir's listed children, sorted by name."
@@ -146,10 +158,8 @@
   [root request {:keys [unlisted-entries-fetchable] :as opts}]
   (let [[selector words] (str/split request #"\t" 2)
         path             (resolve-selector root selector)]
-    ;; ponytail: unlisted-ness is judged by the real path's name, so a link to
-    ;; a dotfile counts as unlisted; judge by the requested name if that matters.
     (cond (or (nil? path)
-              (and (unlisted? path) (not unlisted-entries-fetchable)))
+              (and (unlisted? (requested-path selector)) (not unlisted-entries-fetchable)))
           (error "Not found")
 
           (not (impl/dir? path))  {:file path}

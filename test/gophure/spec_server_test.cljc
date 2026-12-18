@@ -1,6 +1,8 @@
 (ns gophure.spec-server-test
   "Tests propagated from spec/gophure.allium: serving the hole."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [gophure.client :as client]
             [gophure.gopher :as gopher]
             [gophure.impl.io :as gio]
             [gophure.support :as s]))
@@ -41,8 +43,8 @@
         (is (= [(item port \1 "deep" "/docs/deep")
                 (item port \0 "readme.txt" "/docs/readme.txt")]
                (gopher/parse-menu docs))))
-      (testing "a link that leads outside the hole is not an entry, so it is not listed"
-        (is (= [] (gopher/parse-menu links)))))))
+      (testing "links are listed by their own name; one leading outside the hole is not an entry"
+        (is (= [(item port \0 "visible" "/links/visible")] (gopher/parse-menu links)))))))
 
 (deftest serve-gophermap
   ;; rule ServeGophermap, Bucktooth gophermap semantics, Entry.glob_display
@@ -91,13 +93,19 @@
 (deftest unlisted-entries-not-fetchable
   ;; config unlisted_entries_fetchable = false; failure cases of the serve rules
   (check-with {:unlisted-entries-fetchable false}
-              ["/.secret" "/mapped/.hidden.txt" "/mapped/gophermap" "/mapped/sub/gophertag" "/hello.txt"]
-    (fn [_ [secret hidden gophermap gophertag hello]]
+              ["/.secret" "/mapped/.hidden.txt" "/mapped/gophermap" "/mapped/sub/gophertag" "/hello.txt"
+               "/mapped/sub/../.hidden.txt" "/links/visible" "/links/.alias" "/docs/.."]
+    (fn [_ [secret hidden gophermap gophertag hello dotted visible alias up]]
       (is (not-found? secret))
       (is (not-found? hidden))
       (is (not-found? gophermap))
       (is (not-found? gophertag))
-      (is (= "hello world" hello) "listed entries are unaffected"))))
+      (is (= "hello world" hello) "listed entries are unaffected")
+      (is (not-found? dotted) "'..' cannot reach an unlisted entry")
+      (testing "an entry is judged by its own name, not a link target's"
+        (is (= "hidden" visible))
+        (is (not-found? alias)))
+      (is (str/includes? up "hello.txt") "'..' to the root is not unlisted"))))
 
 (deftest answer-search
   ;; rule AnswerSearch; failure cases of ServeListing and ServeGophermap when words are sent
@@ -113,3 +121,22 @@
           (is (not-any? #(= "Welcome" (:display %)) items))
           (is (some #(= "/mapped/note.txt" (:selector %)) items))
           (is (every? #(= port (:port %)) (remove #(#{\i \3} (:type %)) items))))))))
+
+(defn- reply-or-nothing
+  "The reply to selector as a string, or \"\" when the server closes the
+  connection without one."
+  [port selector]
+  #?(:clj  (try (s/utf8 (client/fetch "localhost" port selector)) (catch Exception _ ""))
+     :cljs (-> (client/fetch "localhost" port selector) (.then str) (.catch (constantly "")))))
+
+(deftest refuses-overlong-requests
+  ;; Not in the spec: the 1 KiB request-line cap. A long selector is looked up
+  ;; whole; a longer one is refused, never cut short and looked up.
+  (s/with-server {}
+    (fn [port]
+      (-> (reply-or-nothing port (apply str (repeat 500 "/a")))
+          (gio/then (fn [reply]
+                      (is (not-found? reply) "1000 bytes is looked up whole")
+                      (reply-or-nothing port (str "/hello.txt" (apply str (repeat 1100 "/"))))))
+          (gio/then (fn [reply]
+                      (is (= "" reply) "over 1 KiB gets no reply, not hello.txt")))))))

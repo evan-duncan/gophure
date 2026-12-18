@@ -4,18 +4,19 @@ A Gopher ([RFC 1436](https://www.rfc-editor.org/rfc/rfc1436)) client and server 
 
 ## Usage
 
-Serve a directory. Menus list each directory; files are sent as-is.
+Serve a directory. Menus list each directory; files are sent as-is. Dotfiles, `gophermap` and `gophertag` files are never listed, but clients can still fetch them by selector unless you pass `--hide-unlisted`. A search (type 7) sent to a directory lists everything beneath it whose name holds every search word. Request lines over 1 KiB are refused.
 
     $ clojure -M -m gophure.core serve ./public 7070 my.host.name
 
-A directory with a `gophermap` file serves that file as its menu instead of a listing. Each line with a tab is an item, `Tdisplay<TAB>selector<TAB>host<TAB>port`, where `T` is the item type. Missing fields default to this server, and a selector without a leading `/` is relative to the directory. Lines without a tab are info text. A line holding only `*` inserts the directory listing, and a line holding only `.` ends the menu.
+A directory with a `gophermap` file serves that file as its menu instead of a listing. Each line with a tab is an item, `Tdisplay<TAB>selector<TAB>host<TAB>port`, where `T` is the item type. Missing fields default to this server, and a selector without a leading `/` is relative to the directory. Lines without a tab are info text. An item with `*` or `?` wildcards in its display and nothing after the tab is a glob: it lists every matching entry, sorted by name. A glob of type `?` types each match by its file. A directory matched by a glob shows the text of its `gophertag` file, if it has one, instead of its name.
 
     Welcome to my hole.
     0About me	about.txt
     1Phlog	/phlog
     1Floodgap	/	gopher.floodgap.com	70
     hMy website	URL:https://example.org
-    *
+    0*.txt	
+    ?*	
 
 Fetch a URL. Menus print one item per line with its URL; text and binary go to stdout.
 
