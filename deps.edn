@@ -11,4 +11,4 @@
            :test-node {:extra-paths ["test"]
                        :extra-deps {org.clojure/clojurescript {:mvn/version "1.12.145"}}
                        :main-opts ["-m" "cljs.main" "-t" "node"
-                                   "-d" "target/test" "-o" "target/test.js" "-c" "gophure.server-test"]}}}
+                                   "-d" "target/test" "-o" "target/test.js" "-c" "gophure.test-runner"]}}}

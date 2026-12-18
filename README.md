@@ -13,6 +13,10 @@ Fetch a URL. Menus print one item per line with its URL; text and binary go to s
     $ clojure -M -m gophure.core get gopher://localhost:7070/1/
     $ clojure -M -m gophure.core get gopher://localhost:7070/9/logo.png > logo.png
 
+Browse interactively. Menu links are numbered: type a number to open one, `b` to go back, `?` for help, `q` to quit. Text prints to the screen; other files are saved to the current directory.
+
+    $ clojure -M -m gophure.core browse gopher://localhost:7070/
+
 ### Node.js
 
 Build `target/gophure.js` once, then use it the same way:
@@ -20,6 +24,7 @@ Build `target/gophure.js` once, then use it the same way:
     $ clojure -M:node
     $ node target/gophure.js serve ./public 7070
     $ node target/gophure.js get gopher://localhost:7070/1/
+    $ node target/gophure.js browse gopher://localhost:7070/
 
 ### As a library
 
