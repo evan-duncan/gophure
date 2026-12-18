@@ -1,32 +1,23 @@
 # gophure
 
-FIXME: description
-
-## Installation
-
-Download from http://example.com/FIXME.
+A Gopher ([RFC 1436](https://www.rfc-editor.org/rfc/rfc1436)) client and server in Clojure. No dependencies beyond Clojure; needs Java 21+.
 
 ## Usage
 
-FIXME: explanation
+Serve a directory. Menus list each directory; files are sent as-is.
 
-    $ java -jar gophure-0.1.0-standalone.jar [args]
+    $ clojure -M -m gophure.core serve ./public 7070 my.host.name
 
-## Options
+Fetch a URL. Menus print one item per line with its URL; text and binary go to stdout.
 
-FIXME: listing of options this app accepts.
+    $ clojure -M -m gophure.core get gopher://localhost:7070/1/
+    $ clojure -M -m gophure.core get gopher://localhost:7070/9/logo.png > logo.png
 
-## Examples
+As a library: `gophure.server/start`, `gophure.client/fetch`, and the parsers in `gophure.gopher`.
 
-...
+## Tests
 
-### Bugs
-
-...
-
-### Any Other Sections
-### That You Think
-### Might be Useful
+    $ clojure -M:test
 
 ## License
 
