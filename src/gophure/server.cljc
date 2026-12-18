@@ -125,26 +125,90 @@
          (listing root dir opts))
        ".\r\n"))
 
+(defn- words-of
+  "Lower-cased words, split on whitespace and ASCII punctuation."
+  [s]
+  (remove str/blank? (str/split (str/lower-case s) #"[\s!-/:-@\[-`{-~]+")))
+
+(defn- edits
+  "Edits between a and b: inserts, deletes, substitutions and swaps of
+  neighbouring letters (optimal string alignment distance)."
+  [a b]
+  (loop [i 1, before nil, prev (vec (range (inc (count b))))]
+    (if (> i (count a))
+      (peek prev)
+      (recur (inc i) prev
+             (reduce (fn [row j]
+                       (let [ai (nth a (dec i))
+                             bj (nth b (dec j))
+                             d  (min (inc (row (dec j)))
+                                     (inc (prev j))
+                                     (+ (prev (dec j)) (if (= ai bj) 0 1)))]
+                         (conj row (if (and before (> j 1)
+                                            (= ai (nth b (- j 2)))
+                                            (= (nth a (- i 2)) bj))
+                                     (min d (inc (before (- j 2))))
+                                     d))))
+                     [i]
+                     (range 1 (inc (count b))))))))
+
+(defn- hit
+  "How well term matches word: exact 4, prefix 3, a typo 2/edits, else 0.
+  Terms under four letters allow no typos."
+  [max-typos term word]
+  (cond (= term word)                                              4
+        (str/starts-with? word term)                               3
+        (< (count term) 4)                                         0
+        (> (abs (- (count term) (count word))) max-typos)          0
+        :else (let [e (edits term word)] (if (<= 1 e max-typos) (/ 2 e) 0))))
+
+(defn- score
+  "A file's rank for terms, or nil unless every term hits its name or text.
+  A name hit weighs 3x the best text hit; repeated text hits add with
+  diminishing returns, staying under a name hit."
+  [max-typos terms name text]
+  (let [name-words (words-of name)
+        text-words (frequencies (some-> text words-of))
+        term-score (fn [term]
+                     (let [in-name (reduce max 0 (map #(hit max-typos term %) name-words))
+                           in-text (keep (fn [[w n]]
+                                           (let [h (hit max-typos term w)]
+                                             (when (pos? h) [h n])))
+                                         text-words)
+                           best    (reduce max 0 (map first in-text))
+                           n       (reduce + (map second in-text))]
+                       (+ (* 3 in-name)
+                          (if (pos? n) (* best (- 2 (/ 1 n))) 0))))
+        scores     (map term-score terms)]
+    (when (every? pos? scores)
+      (reduce + scores))))
+
 (defn- search
-  "Everything listed under dir, at any depth, whose name holds every word."
-  [root dir words opts]
-  ;; ponytail: walks the disk on every search; keep an index of the hole if
-  ;; holes get large or searches get frequent.
-  (let [words   (map str/lower-case (str/split (str/trim words) #"\s+"))
-        matches (fn matches [dir seen]
-                  (mapcat (fn [path]
-                            (let [real (impl/real-path path)]
-                              (concat
-                               (when (every? #(str/includes? (str/lower-case (peek (str/split path #"/"))) %) words)
-                                 [path])
-                               (when (and (impl/dir? path) (not (seen real)))
-                                 (matches path (conj seen real))))))
-                          (listed-children root dir)))
-        found   (matches dir #{(impl/real-path dir)})]
+  "Files listed under dir, at any depth, that hold every search word in their
+  name or text, fuzzily, best first. See spec/hole-search.allium."
+  [root dir words {:keys [max-typos] :as opts}]
+  ;; ponytail: walks the hole and reads every text file on each search; keep
+  ;; a full-text index (SQLite FTS5 or DuckDB fts) once holes get large.
+  (let [terms (words-of words)
+        files (fn files [dir seen]
+                (mapcat (fn [path]
+                          (let [real (impl/real-path path)]
+                            (cond (not (impl/dir? path)) [path]
+                                  (seen real)            nil
+                                  :else                  (files path (conj seen real)))))
+                        (listed-children root dir)))
+        found (->> (files dir #{(impl/real-path dir)})
+                   (keep (fn [path]
+                           (let [type (item-type path)
+                                 name (peek (str/split path #"/"))]
+                             (when-let [s (score max-typos terms name
+                                                 (when (= \0 type) (impl/read-text path)))]
+                               {:path path :type type :score s}))))
+                   (sort-by :score >))]
     (str (if (seq found)
-           (str/join (for [path found]
-                       (entry-line root path (item-type path) (subs path (inc (count dir))) opts)))
-           (gopher/menu-line {:type \i :display (str "No matches for: " (str/join " " words))
+           (str/join (for [{:keys [path type]} found]
+                       (entry-line root path type (subs path (inc (count dir))) opts)))
+           (gopher/menu-line {:type \i :display (str "No matches for: " (str/join " " terms))
                               :selector "" :host "error.host" :port 1}))
          ".\r\n")))
 
@@ -170,14 +234,17 @@
   "Serve directory `root` over Gopher. `host` and `port` are what menus
   advertise; port 0 picks a free port. `unlisted-entries-fetchable` (default
   true) lets clients fetch dotfiles, gophermaps and gophertags by selector.
+  `max-typos` (default 1) is how many edits a search word may be from a word
+  in a file's name or text and still match it.
   Returns the server: .close it to stop. On the JVM it is a ServerSocket,
   already listening. On Node it is a net.Server: wait for its \"listening\"
   event before reading its port."
-  [root {:keys [host port unlisted-entries-fetchable]
-         :or   {host "localhost" port gopher/default-port unlisted-entries-fetchable true}}]
+  [root {:keys [host port unlisted-entries-fetchable max-typos]
+         :or   {host "localhost" port gopher/default-port unlisted-entries-fetchable true max-typos 1}}]
   (let [root (or (impl/real-path (str root))
                  (throw (ex-info "No such directory" {:root root})))]
     (impl/listen port (fn [request bound-port]
                         (respond root request {:host                       host
                                                :port                       bound-port
-                                               :unlisted-entries-fetchable unlisted-entries-fetchable})))))
+                                               :unlisted-entries-fetchable unlisted-entries-fetchable
+                                               :max-typos                  max-typos})))))

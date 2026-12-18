@@ -37,7 +37,8 @@
                 (item port \0 "page.html" "/page.html")
                 (item port \I "photo.png" "/photo.png")
                 (item port \g "pic.gif" "/pic.gif")
-                (item port \1 "portal" "/portal")]
+                (item port \1 "portal" "/portal")
+                (item port \1 "rank" "/rank")]
                (gopher/parse-menu root))))
       (testing "nested directories list too"
         (is (= [(item port \1 "deep" "/docs/deep")
@@ -140,3 +141,41 @@
                       (reply-or-nothing port (str "/hello.txt" (apply str (repeat 1100 "/"))))))
           (gio/then (fn [reply]
                       (is (= "" reply) "over 1 KiB gets no reply, not hello.txt")))))))
+
+(defn- found [reply]
+  (mapv :selector (gopher/parse-menu reply)))
+
+(deftest hole-search
+  ;; hole-search.allium: Search.matches, ranked, results; config max_typos;
+  ;; invariants MatchesAreListed, EveryMatchIsRanked, ResultsNeverEmpty
+  (check-with {} ["/docs\tburrows" "/docs\tburows" "/docs\tgopehr notes" "/docs\tburr"
+                  "/docs\tmee" "/docs\tdeep" "/rank\ttunnels" "/docs\tBURROWS!"]
+    (fn [port [content typo swapped prefix short dir ranked loud]]
+      (testing "text documents match by content"
+        (is (= ["/docs/deep/gopher-notes.txt"] (found content))))
+      (testing "a term within max_typos edits matches, a swap of neighbours counting as one"
+        (is (= ["/docs/deep/gopher-notes.txt"] (found typo)))
+        (is (= ["/docs/deep/gopher-notes.txt"] (found swapped))))
+      (testing "a term matches the start of a word"
+        (is (= ["/docs/deep/gopher-notes.txt"] (found prefix))))
+      (testing "terms under four letters allow no typos"
+        (is (= [[\i "No matches for: mee"]]
+               (map (juxt :type :display) (gopher/parse-menu short)))))
+      (testing "directories are searched through, never matched"
+        (is (= [\i] (map :type (gopher/parse-menu dir)))))
+      (testing "best first: a name hit, then an exact text hit, then a typo"
+        (is (= ["/rank/z-tunnels.txt" "/rank/a.txt" "/rank/m.txt"] (found ranked)))
+        (is (= [(item port \0 "z-tunnels.txt" "/rank/z-tunnels.txt")
+                (item port \0 "a.txt" "/rank/a.txt")
+                (item port \0 "m.txt" "/rank/m.txt")]
+               (gopher/parse-menu ranked))
+            "results read as a listing"))
+      (testing "case and punctuation in the words are ignored"
+        (is (= ["/docs/deep/gopher-notes.txt"] (found loud)))))))
+
+(deftest hole-search-max-typos
+  ;; config max_typos = 0
+  (check-with {:max-typos 0} ["/docs\tburows" "/docs\tburrows"]
+    (fn [_ [typo exact]]
+      (is (= [\i] (map :type (gopher/parse-menu typo))))
+      (is (= ["/docs/deep/gopher-notes.txt"] (found exact))))))

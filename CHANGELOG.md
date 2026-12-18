@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. This change
 ## [Unreleased]
 ### Added
 - Server: a `gophermap` file in a directory serves as its menu, with Bucktooth globs, the `?` type and `gophertag` names.
-- Server: type 7 searches over a directory's names.
+- Server: type 7 searches over a directory's file names and text, fuzzy and ranked.
 - Server: `--hide-unlisted` refuses dotfiles, gophermaps and gophertags even by selector.
 - An Allium spec (`spec/gophure.allium`) and tests generated from it.
 - Interactive menu browsing: `gophure browse <url>`.
