@@ -9,6 +9,7 @@
             [gophure.server :as server]
             #?@(:clj  [[clojure.java.io :as io]]
                 :cljs [["fs" :as fs]
+                       ["net" :as net]
                        ["os" :as os]]))
   #?(:clj (:import (java.nio.file Files Paths)
                    (java.nio.file.attribute FileAttribute))))
@@ -119,17 +120,54 @@
 ;; Running against a live server. On Node each of these returns an async test
 ;; block, so call it last in a deftest.
 
-(defn with-server
-  "Serve a fresh sample hole with server `opts`, call (f port), and stop the
-  server once f is done. f may return a Promise on Node."
+(defn with-server*
+  "Serve the sample hole, fresh unless opts has :root, with server `opts`,
+  call (f port server), and
+  close the server once f is done. f may return a Promise on Node."
   [opts f]
-  (let [srv (server/start (make-hole) (merge {:port 0} opts))]
-    #?(:clj  (try (f (.getLocalPort srv)) (finally (.close srv)))
+  (let [srv (server/start (or (:root opts) (make-hole)) (merge {:port 0} opts))]
+    #?(:clj  (try (f (.getLocalPort srv) srv) (finally (.close srv)))
        :cljs (t/async done
                (.once srv "listening"
-                      #(-> (gio/then nil (fn [_] (f (.-port (.address srv)))))
+                      #(-> (gio/then nil (fn [_] (f (.-port (.address srv)) srv)))
                            (.catch (fn [e] (is (nil? e))))
                            (.finally (fn [] (.close srv) (done)))))))))
+
+(defn with-server
+  "with-server* for an f that needs only the port."
+  [opts f]
+  (with-server* opts (fn [port _] (f port))))
+
+(defn sleep
+  "Wait ms. Returns (on Node, a Promise of) nil."
+  [ms]
+  #?(:clj  (Thread/sleep (long ms))
+     :cljs (js/Promise. (fn [resolve] (js/setTimeout resolve ms)))))
+
+(defn slow-request
+  "Connect at once, send selector after delay-ms, and read the reply, without
+  waiting for it. Returns a future (on Node, a Promise) of the reply as a
+  string, or \"\" when the server closes the connection without one."
+  [port selector delay-ms]
+  #?(:clj  (future
+             (try (with-open [sock (java.net.Socket. "localhost" (int port))]
+                    (Thread/sleep (long delay-ms))
+                    (.write (.getOutputStream sock) (.getBytes (str selector "\r\n") "UTF-8"))
+                    (slurp (.getInputStream sock)))
+                  (catch Exception _ "")))
+     :cljs (js/Promise.
+            (fn [resolve]
+              (let [chunks #js []
+                    sock   (net/connect port "localhost")]
+                (.on sock "connect" #(js/setTimeout (fn [] (.write sock (str selector "\r\n"))) delay-ms))
+                (.on sock "data" #(.push chunks %))
+                (.on sock "close" #(resolve (str (js/Buffer.concat chunks))))
+                (.on sock "error" (fn [_])))))))
+
+(defn await-reply
+  "The reply a slow-request gives. Returns (on Node, a Promise of) it."
+  [pending]
+  #?(:clj @pending :cljs pending))
 
 (defn replies
   "Send each request to the server on port. Returns (on Node, a Promise of) the

@@ -10,8 +10,10 @@
 --   - Gopher wire format: CRLF line endings, tab-separated fields, item type
 --     characters, the "." terminator, gopher:// URL syntax (RFC 1436 / RFC 4266)
 --   - Platform choice (JVM or Node.js), sockets, threads, the build
---   - Resource limits: the 1 KiB request line cap and idle timeouts are
---     protections, noted in @guidance
+--   - Resource limits: the 1 KiB request line cap, timeouts and the
+--     connection cap are protections, noted in @guidance
+--   - Operations: the bind address, dropping privileges, request logging
+--     and stopping
 
 ------------------------------------------------------------
 -- Given
@@ -284,8 +286,11 @@ rule RejectUnknownSelector {
     ensures: ErrorReply.created(client: client, message: "Not found")
 
     @guidance
-        -- A request line is read up to 1 KiB, and a client that sends nothing
-        -- for 10 seconds is disconnected.
+        -- A request line is read up to 1 KiB and must arrive within 10
+        -- seconds, and a client that sends or reads nothing for 10 seconds
+        -- is disconnected. Connections over the cap (256 by default) are
+        -- closed unanswered. An error while answering, such as an
+        -- unreadable file, is answered with an error item "Server error".
 }
 
 ------------------------------------------------------------

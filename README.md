@@ -8,6 +8,17 @@ Serve a directory. Menus list each directory, ending with a search item for it; 
 
     $ clojure -M -m gophure.core serve ./public 7070 my.host.name
 
+The server logs one line per request to stderr: time, client address, outcome (`menu`, `file`, `search`, `redirect`, `not-found`, `error`, or `busy`, `timeout`, `too-long` for refused connections) and selector. Search words are never logged. Options:
+
+- `--bind addr` listens on one address instead of every interface.
+- `--user name` binds the port, then becomes that user (with their group and no supplementary groups), so you can start as root to serve port 70. On the JVM add `-J--enable-native-access=ALL-UNNAMED` to silence Java's native-access warning.
+- `--max-connections n` serves at most n connections at once (default 256); more are closed.
+- `--hide-unlisted` and `--max-typos n`, above.
+
+On SIGINT or SIGTERM the server stops accepting and gives requests in flight up to 10 seconds to finish.
+
+    # clojure -J--enable-native-access=ALL-UNNAMED -M -m gophure.core serve /srv/gopher 70 my.host.name --user gopher
+
 A directory with a `gophermap` file serves that file as its menu instead of a listing. Each line with a tab is an item, `Tdisplay<TAB>selector<TAB>host<TAB>port`, where `T` is the item type. Missing fields default to this server, and a selector without a leading `/` is relative to the directory. Lines without a tab are info text. An item with `*` or `?` wildcards in its display and nothing after the tab is a glob: it lists every matching entry, sorted by name. A glob of type `?` types each match by its file. A directory matched by a glob shows the text of its `gophertag` file, if it has one, instead of its name.
 
     Welcome to my hole.
@@ -38,7 +49,7 @@ Build `target/gophure.js` once, then use it the same way:
 
 ### As a library
 
-`gophure.server/start`, `gophure.client/fetch`, and the parsers in `gophure.gopher`. On Node, `fetch` returns a Promise of a Buffer, and `start` returns a `net.Server` that emits `"listening"` once its port is bound.
+`gophure.server/start` and `stop`, `gophure.client/fetch`, and the parsers in `gophure.gopher`. On Node, `fetch` returns a Promise of a Buffer, and `start` returns a `net.Server` that emits `"listening"` once its port is bound.
 
 ## Tests
 

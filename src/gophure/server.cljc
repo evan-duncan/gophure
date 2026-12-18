@@ -235,39 +235,82 @@
            "<body><p>This link leaves Gopherspace: <a href=\"" url "\">" url "</a></p></body></html>\n"))))
 
 (defn- respond
-  "What to send for a request line: a string, or {:file path}. Search words
-  follow a tab; a directory answers them with a search, a document ignores them.
-  A URL: selector gets a redirect page."
+  "What to send for a request line: {:status s :body string} or
+  {:status s :file path}, where status names the outcome for the log. Search
+  words follow a tab; a directory answers them with a search, a document
+  ignores them. A URL: selector gets a redirect page."
   [root request {:keys [unlisted-entries-fetchable] :as opts}]
   (let [[selector words] (str/split request #"\t" 2)
         path             (resolve-selector root selector)
         page             (when (str/starts-with? selector "URL:") (redirect (subs selector 4)))]
     (cond page
-          page
+          {:status "redirect" :body page}
 
           (or (nil? path)
               (and (unlisted? (requested-path selector)) (not unlisted-entries-fetchable)))
-          (error "Not found")
+          {:status "not-found" :body (error "Not found")}
 
-          (not (impl/dir? path))  {:file path}
-          (str/blank? words)      (menu root path opts)
-          :else                   (search root path words opts))))
+          (not (impl/dir? path))  {:status "file" :file path}
+          (str/blank? words)      {:status "menu" :body (menu root path opts)}
+          :else                   {:status "search" :body (search root path words opts)})))
+
+(defn- loggable
+  "s quoted, with quotes, backslashes and control characters escaped, so a
+  request cannot forge log lines or send escape codes to a terminal."
+  [s]
+  (str \" (str/replace s #"[\x00-\x1f\x7f\"\\]"
+                        (fn [c]
+                          (let [hex #?(:clj  (format "%04x" (int (first c)))
+                                       :cljs (.padStart (.toString (.charCodeAt c 0) 16) 4 "0"))]
+                            (str "\\u" hex))))
+       \"))
+
+(defn- answer
+  "Answer one connection's request, logging the outcome when log is set. An
+  error while answering is logged and answered with an error item, so one bad
+  file cannot take the server down."
+  [root request remote {:keys [log] :as opts}]
+  (let [res (if (keyword? request)
+              {:status (name request)}
+              (try (respond root request opts)
+                   (catch #?(:clj Exception :cljs :default) e
+                     {:status (str "error " (loggable (str (ex-message e))))
+                      :body   (error "Server error")})))]
+    (when log
+      (log (str/join " " (cond-> [(impl/now) remote (:status res)]
+                           (string? request) (conj (loggable (first (str/split request #"\t" 2))))))))
+    (when (or (:body res) (:file res)) res)))
 
 (defn start
   "Serve directory `root` over Gopher. `host` and `port` are what menus
-  advertise; port 0 picks a free port. `unlisted-entries-fetchable` (default
-  true) lets clients fetch dotfiles, gophermaps and gophertags by selector.
-  `max-typos` (default 1) is how many edits a search word may be from a word
-  in a file's name or text and still match it.
-  Returns the server: .close it to stop. On the JVM it is a ServerSocket,
+  advertise; port 0 picks a free port. `bind` is the address to listen on
+  (default every interface). `unlisted-entries-fetchable` (default true) lets
+  clients fetch dotfiles, gophermaps and gophertags by selector. `max-typos`
+  (default 1) is how many edits a search word may be from a word in a file's
+  name or text and still match it. `max-connections` (default 256) caps
+  connections served at once; more are closed unanswered. `user`, when set,
+  is who the server becomes once the port is bound, so it can bind port 70 as
+  root and then serve as someone else. `log`, when set, is called with one
+  line per request: time, client address, outcome and selector (never the
+  search words).
+  Returns the server; stop it with `stop`. On the JVM it is a ServerSocket,
   already listening. On Node it is a net.Server: wait for its \"listening\"
   event before reading its port."
-  [root {:keys [host port unlisted-entries-fetchable max-typos]
-         :or   {host "localhost" port gopher/default-port unlisted-entries-fetchable true max-typos 1}}]
+  [root {:keys [host port bind unlisted-entries-fetchable max-typos max-connections user log]
+         :or   {host "localhost" port gopher/default-port unlisted-entries-fetchable true
+                max-typos 1 max-connections 256}}]
   (let [root (or (impl/real-path (str root))
                  (throw (ex-info "No such directory" {:root root})))]
-    (impl/listen port (fn [request bound-port]
-                        (respond root request {:host                       host
-                                               :port                       bound-port
-                                               :unlisted-entries-fetchable unlisted-entries-fetchable
-                                               :max-typos                  max-typos})))))
+    (impl/listen {:port port :bind bind :max-connections max-connections :user user}
+                 (fn [request bound-port remote]
+                   (answer root request remote {:host                       host
+                                                :port                       bound-port
+                                                :unlisted-entries-fetchable unlisted-entries-fetchable
+                                                :max-typos                  max-typos
+                                                :log                        log})))))
+
+(defn stop
+  "Stop accepting connections and wait up to grace-ms (default 10 seconds) for
+  requests in flight to finish. On Node, returns a Promise."
+  ([server] (stop server 10000))
+  ([server grace-ms] (impl/stop server grace-ms)))
