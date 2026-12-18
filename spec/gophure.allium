@@ -1,0 +1,447 @@
+-- allium: 3
+-- gophure.allium
+
+-- Scope: Gophure, a Gopher (RFC 1436) server and client.
+-- Includes:
+--   - Serving a hole: a directory tree published as Gopher menus and documents
+--   - Gophermaps: operator-written menus
+--   - The interactive browser and the one-shot fetch command
+-- Excludes:
+--   - Gopher wire format: CRLF line endings, tab-separated fields, item type
+--     characters, the "." terminator, gopher:// URL syntax (RFC 1436 / RFC 4266)
+--   - Platform choice (JVM or Node.js), sockets, threads, the build
+--   - Resource limits: the 1 KiB request line cap and idle timeouts are
+--     protections, noted in @guidance
+
+------------------------------------------------------------
+-- Given
+------------------------------------------------------------
+
+given {
+    hole: Hole
+}
+
+------------------------------------------------------------
+-- External Entities
+------------------------------------------------------------
+
+-- The directory tree the operator publishes, and the address menus advertise.
+external entity Hole {
+    host: String
+    port: Integer
+}
+
+-- A file or directory inside the hole. The operator manages these on disk.
+-- Only paths that resolve inside the hole are entries: a ".." step or a link
+-- that leads outside the hole names no entry.
+external entity Entry {
+    hole: Hole
+    parent: Entry?
+    name: String
+    selector: String            -- the entry's path from the hole's root
+    kind: directory | gif | image | text | binary
+    is_hidden: Boolean          -- name starts with "."
+    is_gophermap: Boolean       -- a file named "gophermap"
+    is_gophertag: Boolean       -- a file named "gophertag"
+    tag: String?                -- a directory's readable name, from its gophertag
+
+    children: Entry with parent = this
+    gophermap: children where is_gophermap
+    listed_children: children where not is_unlisted
+
+    -- Never shown in a generated listing or glob. An entry a gophermap simply
+    -- leaves out is not unlisted in this sense.
+    is_unlisted: is_hidden or is_gophermap or is_gophertag
+
+    -- How a glob shows this entry.
+    glob_display: tag ?? name
+}
+
+-- Any program that sends the server a request.
+external entity GopherClient {}
+
+-- The person at the browser or the command line.
+external entity User {}
+
+------------------------------------------------------------
+-- Value Types
+------------------------------------------------------------
+
+value MenuItem {
+    type: ItemType
+    display: String
+    selector: String
+    host: String
+    port: Integer
+}
+
+------------------------------------------------------------
+-- Enumerations
+------------------------------------------------------------
+
+enum ItemType {
+    menu | text | search | html | gif | image | binary
+    | binhex | dos | uuencoded | sound | document | movie
+    | info | error | other
+}
+
+enum Notice {
+    search_needs_words | external_url | file_saved | file_exists
+    | unsupported_type | nothing_to_go_back_to
+}
+
+------------------------------------------------------------
+-- Entities and Variants
+------------------------------------------------------------
+
+-- What the server sends back for one request.
+entity Reply {
+    client: GopherClient
+    kind: MenuReply | DocumentReply | ErrorReply
+}
+
+variant MenuReply : Reply {
+    items: List<MenuItem>
+}
+
+variant DocumentReply : Reply {
+    entry: Entry
+}
+
+variant ErrorReply : Reply {
+    message: String
+}
+
+-- One person's browsing, from the start URL until they quit.
+entity Session {
+    user: User
+    start: MenuItem
+    status: browsing | ended
+    current: MenuVisit?
+
+    messages: Message with session = this
+
+    transitions status {
+        browsing -> ended
+        terminal: ended
+    }
+}
+
+-- A menu the user opened. `previous` is the menu "back" returns to.
+entity MenuVisit {
+    session: Session
+    items: List<MenuItem>
+    previous: MenuVisit?
+}
+
+-- Something the browser tells the user, other than a menu or a document.
+entity Message {
+    session: Session
+    about: Notice
+}
+
+-- A file the browser saved to the user's working directory.
+entity DownloadedFile {
+    name: String
+    item: MenuItem
+}
+
+------------------------------------------------------------
+-- Config
+------------------------------------------------------------
+
+config {
+    -- Server administrators choose whether a client that knows an unlisted
+    -- entry's selector can still fetch it.
+    unlisted_entries_fetchable: Boolean = true
+}
+
+------------------------------------------------------------
+-- Rules: serving the hole
+------------------------------------------------------------
+
+-- Selectors resolve through normalised(selector): leading slashes are dropped
+-- and "." / ".." steps and links are resolved.
+
+rule ServeGophermap {
+    when: SelectorRequested(client, selector, words?)
+    let entry = Entry{hole: hole, selector: normalised(selector)}
+    requires: exists entry
+    requires: config.unlisted_entries_fetchable or not entry.is_unlisted
+    requires: entry.kind = directory
+    requires: words = null
+    requires: entry.gophermap.count > 0
+    ensures: MenuReply.created(
+        client: client,
+        items: gophermap_menu(entry, entry.listed_children, hole.host, hole.port)
+    )
+
+    @guidance
+        -- gophermap_menu follows Bucktooth-style gophermaps, as described at
+        -- archives.somnolescent.net/web/gopherinfo/servers/customizing-menus/
+        -- A gophermap is exclusive: only what it names appears in the menu.
+        -- It reads the gophermap line by line:
+        --   - A line with a tab is an item: type and display, then selector,
+        --     host and port. A missing selector is the display text. A missing
+        --     host and port mean this hole; a remote host without a port gets
+        --     the Gopher default. A selector without a leading "/" and not
+        --     starting with "URL:" is relative to the directory.
+        --   - A line without a tab is info text, whatever it starts with.
+        --   - No other line has a special meaning.
+        --   - A glob is an item whose display holds wildcards and whose
+        --     selector is empty, such as "0*.txt<TAB>". It becomes one item per
+        --     listed child, file or directory, whose name matches, sorted by
+        --     name and given the line's type. The type "?" types each match by
+        --     its kind. Each match displays its glob_display, so a directory
+        --     with a gophertag shows the tag.
+}
+
+rule ServeListing {
+    when: SelectorRequested(client, selector, words?)
+    let entry = Entry{hole: hole, selector: normalised(selector)}
+    requires: exists entry
+    requires: config.unlisted_entries_fetchable or not entry.is_unlisted
+    requires: entry.kind = directory
+    requires: words = null
+    requires: entry.gophermap.count = 0
+    ensures: MenuReply.created(
+        client: client,
+        items: listing(entry.listed_children, hole.host, hole.port)
+    )
+
+    @guidance
+        -- listing is one item per listed child, sorted by name, typed by
+        -- kind (directory -> menu, gif -> gif, image -> image, text -> text,
+        -- binary -> binary) and pointing at this hole's host and port.
+        -- Kind comes from the name for images and from the content otherwise:
+        -- a file whose start holds no NUL byte is text.
+}
+
+rule AnswerSearch {
+    when: SelectorRequested(client, selector, words?)
+    let entry = Entry{hole: hole, selector: normalised(selector)}
+    requires: exists entry
+    requires: config.unlisted_entries_fetchable or not entry.is_unlisted
+    requires: entry.kind = directory
+    requires: words != null
+    ensures: MenuReply.created(
+        client: client,
+        items: HoleSearch.results(entry, words, hole.host, hole.port)
+    )
+
+    @guidance
+        -- A type 7 item pointing at a directory searches everything listed
+        -- under it, at any depth; unlisted entries never appear. Matches are
+        -- typed by kind like a listing. An index kept up to date with the hole
+        -- suits this; searching the disk on every request does not scale.
+}
+
+rule ServeDocument {
+    when: SelectorRequested(client, selector, words?)
+    let entry = Entry{hole: hole, selector: normalised(selector)}
+    requires: exists entry
+    requires: config.unlisted_entries_fetchable or not entry.is_unlisted
+    requires: entry.kind != directory
+    ensures: DocumentReply.created(client: client, entry: entry)
+}
+
+rule RejectUnknownSelector {
+    when: SelectorRequested(client, selector, words?)
+    let entry = Entry{hole: hole, selector: normalised(selector)}
+    requires:
+        not exists entry
+        or (entry.is_unlisted and not config.unlisted_entries_fetchable)
+    ensures: ErrorReply.created(client: client, message: "Not found")
+
+    @guidance
+        -- A request line is read up to 1 KiB, and a client that sends nothing
+        -- for 10 seconds is disconnected.
+}
+
+------------------------------------------------------------
+-- Rules: browsing
+------------------------------------------------------------
+
+rule StartBrowsing {
+    when: BrowseRequested(user, url)
+    ensures: Session.created(user: user, start: item_at(url), status: browsing)
+}
+
+rule OpenStart {
+    when: session: Session.created
+    ensures: ItemChosen(session: session, item: session.start)
+}
+
+rule EnterUrl {
+    when: UrlEntered(session, url)
+    requires: session.status = browsing
+    ensures: ItemChosen(session: session, item: item_at(url))
+}
+
+rule OpenMenu {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type = menu or (item.type = search and words != null)
+    ensures:
+        let visit = MenuVisit.created(
+            session: session,
+            items: fetch_menu(item, words),
+            previous: session.current
+        )
+        session.current = visit
+}
+
+rule SearchNeedsWords {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type = search and words = null
+    ensures: Message.created(session: session, about: search_needs_words)
+}
+
+rule ShowText {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type = text or (item.type = html and not is_url(item))
+    ensures: TextShown(session: session, text: fetch_text(item))
+}
+
+rule ShowExternalUrl {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type = html and is_url(item)
+    ensures: Message.created(session: session, about: external_url)
+}
+
+rule SaveDownload {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type in {binary, gif, image, binhex, dos, uuencoded, sound, document, movie}
+    let name = file_name(item)
+    requires: not exists DownloadedFile{name: name}
+    ensures: DownloadedFile.created(name: name, item: item)
+    ensures: Message.created(session: session, about: file_saved)
+
+    @guidance
+        -- file_name is the last step of the selector, or "download" when that
+        -- step is empty, "." or "..".
+}
+
+rule RefuseOverwrite {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type in {binary, gif, image, binhex, dos, uuencoded, sound, document, movie}
+    requires: exists DownloadedFile{name: file_name(item)}
+    ensures: Message.created(session: session, about: file_exists)
+}
+
+rule RejectUnsupportedItem {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type in {info, error, other}
+    ensures: Message.created(session: session, about: unsupported_type)
+}
+
+rule GoBack {
+    when: BackRequested(session)
+    requires: session.status = browsing
+    requires: session.current?.previous != null
+    ensures: session.current = session.current.previous
+}
+
+rule NothingToGoBackTo {
+    when: BackRequested(session)
+    requires: session.status = browsing
+    requires: session.current?.previous = null
+    ensures: Message.created(session: session, about: nothing_to_go_back_to)
+}
+
+rule Quit {
+    when: QuitRequested(session)
+    requires: session.status = browsing
+    ensures: session.status = ended
+
+    @guidance
+        -- The end of input also quits.
+}
+
+------------------------------------------------------------
+-- Rules: one-shot fetch
+------------------------------------------------------------
+
+rule FetchOnce {
+    when: FetchRequested(user, url)
+    ensures: ResourcePrinted(user: user, item: item_at(url))
+
+    @guidance
+        -- Menus print one line per item with the item's URL, text prints as
+        -- text, anything else is written to standard output as raw bytes.
+}
+
+------------------------------------------------------------
+-- Invariants
+------------------------------------------------------------
+
+invariant DownloadsNeverOverwrite {
+    for a in DownloadedFiles:
+        for b in DownloadedFiles:
+            a != b implies a.name != b.name
+}
+
+------------------------------------------------------------
+-- Surfaces
+------------------------------------------------------------
+
+surface GopherService {
+    facing client: GopherClient
+
+    provides:
+        SelectorRequested(client, selector, words?)
+
+    @guarantee RepliesStayInsideTheHole
+        -- No selector reaches a file outside the hole, whether through ".."
+        -- steps or links.
+}
+
+surface Browser {
+    facing person: User
+
+    context session: Session where user = person and status = browsing
+
+    exposes:
+        session.current.items
+        session.messages
+
+    provides:
+        ItemChosen(session, item, words?)
+        UrlEntered(session, url)
+        BackRequested(session)
+        QuitRequested(session)
+
+    @guarantee FailedFetchesKeepTheSession
+        -- A fetch that fails, such as a refused connection, is reported and
+        -- leaves the session as it was.
+
+    @guidance
+        -- Links are the items that are not info or error lines, numbered from
+        -- one in menu order; choosing a number chooses that item.
+}
+
+surface CommandLine {
+    facing person: User
+
+    provides:
+        BrowseRequested(person, url)
+        FetchRequested(person, url)
+}
+
+------------------------------------------------------------
+-- Deferred Specifications
+------------------------------------------------------------
+
+deferred HoleSearch.results    -- see: hole-search.allium (not yet written)
+
+------------------------------------------------------------
+-- Open Questions
+------------------------------------------------------------
+
+open question "Hole search: does it match entry names only, or names and text content? How are results ranked?"
