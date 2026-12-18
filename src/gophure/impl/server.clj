@@ -17,6 +17,9 @@
 (defn dir? [p]
   (.isDirectory (io/file p)))
 
+(defn read-text [p]
+  (slurp p))
+
 (defn list-dir [p]
   (sort (.list (io/file p))))
 

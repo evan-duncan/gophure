@@ -19,31 +19,54 @@
   (is (= "gopher://example.org:7070/0/a%20b.txt"
          (gopher/url {:host "example.org" :port 7070 :type \0 :selector "/a b.txt"}))))
 
+(def ^:private gophermap
+  (str "Welcome\r\n"
+       "0Note\tnote.txt\n"
+       "1Home\t/\n"
+       "hLink\tURL:http://example.org\n"
+       "0Elsewhere\t/x\texample.org\n"
+       "*\n"
+       ".\n"
+       "ignored\n"))
+
 (defn- make-root
-  "A temp directory holding hello.txt, a binary blob and an empty sub dir."
+  "A temp directory holding hello.txt, a binary blob and a sub dir with a
+  gophermap and note.txt."
   []
   #?(:clj  (let [root (str (Files/createTempDirectory "gophure" (make-array FileAttribute 0)))]
              (spit (io/file root "hello.txt") "hi")
              (io/copy (byte-array [0 1 2]) (io/file root "blob"))
              (.mkdir (io/file root "sub"))
+             (spit (io/file root "sub/gophermap") gophermap)
+             (spit (io/file root "sub/note.txt") "note")
              root)
      :cljs (let [root (fs/mkdtempSync (str (os/tmpdir) "/gophure"))]
              (fs/writeFileSync (str root "/hello.txt") "hi")
              (fs/writeFileSync (str root "/blob") (js/Buffer.from #js [0 1 2]))
              (fs/mkdirSync (str root "/sub"))
+             (fs/writeFileSync (str root "/sub/gophermap") gophermap)
+             (fs/writeFileSync (str root "/sub/note.txt") "note")
              root)))
 
 (def ^:private requests
-  ["" "/hello.txt" "/sub/../hello.txt\tquery" "/../../../../etc/passwd"])
+  ["" "/hello.txt" "/sub/../hello.txt\tquery" "/../../../../etc/passwd" "/sub"])
 
-(defn- check [port [menu hello search escape]]
+(defn- check [port [menu hello search escape sub]]
   (let [item (fn [type name] {:type type :display name :selector (str "/" name)
                               :host "localhost" :port port})]
     (is (= [(item \9 "blob") (item \0 "hello.txt") (item \1 "sub")]
            (gopher/parse-menu menu)))
     (is (= "hi" hello))
     (is (= "hi" search))
-    (is (= \3 (:type (first (gopher/parse-menu escape)))))))
+    (is (= \3 (:type (first (gopher/parse-menu escape)))))
+    (is (= [{:type \i :display "Welcome" :selector "" :host "error.host" :port 1}
+            (assoc (item \0 "sub/note.txt") :display "Note")
+            (assoc (item \1 "") :display "Home")
+            (assoc (item \h "") :display "Link" :selector "URL:http://example.org")
+            {:type \0 :display "Elsewhere" :selector "/x" :host "example.org" :port 70}
+            (assoc (item \0 "sub/note.txt") :display "note.txt")]
+           (gopher/parse-menu sub))
+        "gophermap: info, relative, absolute, URL and remote items, * listing, . end")))
 
 (defn- with-server
   "Serve a fresh root, call (f port), and stop the server once f is done. On
@@ -79,7 +102,7 @@
                        (browser/step s "3")))
             (gio/then (fn [s]
                        (is (= 2 (depth s)))
-                       (is (empty? (peek (:history s))))
+                       (is (= "Welcome" (:display (first (peek (:history s))))))
                        (browser/step s "b")))
             (gio/then (fn [s]
                        (is (= 1 (depth s)))

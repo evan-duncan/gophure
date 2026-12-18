@@ -8,6 +8,15 @@ Serve a directory. Menus list each directory; files are sent as-is.
 
     $ clojure -M -m gophure.core serve ./public 7070 my.host.name
 
+A directory with a `gophermap` file serves that file as its menu instead of a listing. Each line with a tab is an item, `Tdisplay<TAB>selector<TAB>host<TAB>port`, where `T` is the item type. Missing fields default to this server, and a selector without a leading `/` is relative to the directory. Lines without a tab are info text. A line holding only `*` inserts the directory listing, and a line holding only `.` ends the menu.
+
+    Welcome to my hole.
+    0About me	about.txt
+    1Phlog	/phlog
+    1Floodgap	/	gopher.floodgap.com	70
+    hMy website	URL:https://example.org
+    *
+
 Fetch a URL. Menus print one item per line with its URL; text and binary go to stdout.
 
     $ clojure -M -m gophure.core get gopher://localhost:7070/1/

@@ -20,16 +20,56 @@
     (when (or (= real root) (str/starts-with? real (str root "/")))
       real)))
 
-(defn- menu [root dir {:keys [host port]}]
-  (str (str/join
-        (for [name  (impl/list-dir dir)
-              :when (not (str/starts-with? name "."))
-              :let  [path (str dir "/" name)]]
-          (gopher/menu-line {:type     (item-type path)
-                             :display  name
-                             :selector (subs path (count root))
-                             :host     host
-                             :port     port})))
+(defn- listing
+  "Menu lines for every visible entry in dir."
+  [root dir {:keys [host port]}]
+  (str/join
+   (for [name  (impl/list-dir dir)
+         :when (not (or (str/starts-with? name ".") (= "gophermap" name)))
+         :let  [path (str dir "/" name)]]
+     (gopher/menu-line {:type     (item-type path)
+                        :display  name
+                        :selector (subs path (count root))
+                        :host     host
+                        :port     port}))))
+
+(defn- gophermap-line
+  "One gophermap line as a menu line. A line with a tab is an item,
+  `Tdisplay<TAB>selector<TAB>host<TAB>port`, where missing fields default to
+  this server and a relative selector is relative to `here`. Any other line
+  is info text."
+  [here {:keys [host port]} line]
+  (if-not (str/includes? line "\t")
+    (gopher/menu-line {:type \i :display line :selector "" :host "error.host" :port 1})
+    (let [[display selector h p] (str/split (subs line 1) #"\t")
+          selector               (or selector display)
+          local?                 (str/blank? h)]
+      (gopher/menu-line
+       {:type     (first line)
+        :display  display
+        :selector (if (and local?
+                           (not (str/blank? selector))
+                           (not (str/starts-with? selector "/"))
+                           (not (str/starts-with? selector "URL:")))
+                    (str here "/" selector)
+                    selector)
+        :host     (if local? host h)
+        :port     (cond (not (str/blank? p)) p
+                        local?               port
+                        :else                gopher/default-port)}))))
+
+(defn- menu
+  "A directory's menu: its gophermap if it has one, else a listing. In a
+  gophermap, a \".\" line ends the menu and a \"*\" line inserts the listing."
+  [root dir opts]
+  (str (if-let [gophermap (impl/real-path (str dir "/gophermap"))]
+         (str/join
+          (for [line  (str/split-lines (impl/read-text gophermap))
+                :while (not= "." line)]
+            (if (= "*" line)
+              (listing root dir opts)
+              (gophermap-line (subs dir (count root)) opts line))))
+         (listing root dir opts))
        ".\r\n"))
 
 (defn- error [msg]
