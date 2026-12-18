@@ -18,12 +18,12 @@
     --max-typos n                     how many typos a search word may have (default 1)
     --hide-unlisted                   refuse dotfiles, gophermaps and gophertags
                                       even by direct selector
-  gophure get <gopher-url>            fetch a URL and print it
+  gophure get <gopher-url>            fetch a gopher:// or gophers:// URL and print it
   gophure browse <gopher-url>         browse menus interactively")
 
-(defn- show [type body]
+(defn- show [{:keys [type] :as from} body]
   (case type
-    (\1 \7) (doseq [{:keys [type display] :as item} (gopher/parse-menu (io/utf8 body))]
+    (\1 \7) (doseq [{:keys [type display] :as item} (gopher/inherit-tls from (gopher/parse-menu (io/utf8 body)))]
               (println (if (#{\i \3} type)
                          (str "    " display)
                          (str "[" type "] " display "  " (gopher/url item)))))
@@ -79,7 +79,7 @@
                    (stop-on-signals srv)
                    #?(:clj @(promise)))))
     "get"    (let [url (first args)]
-               (io/then (client/fetch-url url) #(show (:type (gopher/parse-url url)) %)))
+               (io/then (client/fetch-url url) #(show (gopher/parse-url url) %)))
     "browse" (browser/browse (first args))
     (println usage)))
 

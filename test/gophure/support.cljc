@@ -10,9 +10,12 @@
             #?@(:clj  [[clojure.java.io :as io]]
                 :cljs [["fs" :as fs]
                        ["net" :as net]
-                       ["os" :as os]]))
+                       ["os" :as os]
+                       ["tls" :as tls]]))
   #?(:clj (:import (java.nio.file Files Paths)
-                   (java.nio.file.attribute FileAttribute))))
+                   (java.nio.file.attribute FileAttribute)
+                   (java.security KeyStore)
+                   (javax.net.ssl KeyManagerFactory SSLContext TrustManagerFactory))))
 
 ;; Small file system helpers, one expression per platform.
 
@@ -53,6 +56,74 @@
 
 ;; The sample hole.
 
+;; A gophers:// server.
+
+(defn- tls-reply
+  "The empty selector gets a menu with one text item on the same server;
+  anything else gets the text."
+  [port line]
+  (if (#{"" "/"} (str/trim (str line)))
+    (str "0Hello\t/hello\tlocalhost\t" port "\r\n.\r\n")
+    "hello over tls"))
+
+(defn with-tls-server
+  "Serve a tiny gophers:// server with the self-signed certificate for
+  localhost in test/tls, call (f port), and stop it once f is done. With
+  trust, the client trusts that certificate while f runs. f may return a
+  Promise on Node."
+  [trust f]
+  #?(:clj  (let [pass   (.toCharArray "gophure")
+                 ks     (doto (KeyStore/getInstance "PKCS12")
+                          (.load (io/input-stream "test/tls/localhost.p12") pass))
+                 kmf    (doto (KeyManagerFactory/getInstance (KeyManagerFactory/getDefaultAlgorithm))
+                          (.init ks pass))
+                 tmf    (doto (TrustManagerFactory/getInstance (TrustManagerFactory/getDefaultAlgorithm))
+                          (.init ks))
+                 server (.createServerSocket (.getServerSocketFactory
+                                              (doto (SSLContext/getInstance "TLS")
+                                                (.init (.getKeyManagers kmf) nil nil)))
+                                             0)
+                 port   (.getLocalPort server)
+                 old    (SSLContext/getDefault)]
+             (future
+               (while (not (.isClosed server))
+                 (try (with-open [sock (.accept server)]
+                        (let [line (.readLine (io/reader (.getInputStream sock)))]
+                          (doto (.getOutputStream sock)
+                            (.write (.getBytes ^String (tls-reply port line) "UTF-8"))
+                            (.flush))))
+                      (catch Exception _ nil))))
+             (when trust
+               (SSLContext/setDefault (doto (SSLContext/getInstance "TLS")
+                                        (.init nil (.getTrustManagers tmf) nil))))
+             (try (f port)
+                  (finally (SSLContext/setDefault old)
+                           (.close server))))
+     :cljs (t/async done
+             (let [old    (tls/getCACertificates "default")
+                   server (tls/createServer
+                           #js {:pfx (fs/readFileSync "test/tls/localhost.p12") :passphrase "gophure"})]
+               (.on server "secureConnection"
+                    (fn [sock]
+                      (let [buf (atom "")]
+                        (.on sock "error" (fn [_]))
+                        (.on sock "data"
+                             (fn [chunk]
+                               (when-let [i (str/index-of (swap! buf str chunk) "\n")]
+                                 (.end sock (tls-reply (.-port (.address server))
+                                                       (str/trim (subs @buf 0 i))))))))))
+               (.on server "tlsClientError" (fn [_]))
+               (when trust
+                 (tls/setDefaultCACertificates
+                  (.concat old #js [(fs/readFileSync "test/tls/localhost.pem" "utf8")])))
+               (.listen server 0
+                        #(-> (gio/then nil (fn [_] (f (.-port (.address server)))))
+                             (.catch (fn [e] (is (nil? e))))
+                             (.finally (fn []
+                                         (tls/setDefaultCACertificates old)
+                                         (.close server)
+                                         (done)))))))))
+
 (def binary-name
   "A binary file at the root. The browser saves it to the working directory,
   so the name is unlikely to clash with anything already there."
@@ -81,7 +152,12 @@
              "hHomepage\tURL:http://example.org"
              "hLocal page\t/page.html"
              (str "9Blob\t/" binary-name)
-             "2Phone book\t/cso"]))
+             "2Phone book\t/cso"
+             "8Chat\tguest\tchat.example.org\t23"
+             "TMainframe\t\tibm.example.org\t23"
+             "XOdd\t/odd"
+             "0Notes\t/docs/deep/gopher-notes.txt"
+             "+Notes mirror\t/docs/deep/gopher-notes.txt"]))
 
 (defn make-hole
   "A temp directory holding the sample hole. Returns its path."
@@ -223,4 +299,4 @@
 (defn menu-of
   "The menu on screen for a browser state."
   [state]
-  (peek (:history state)))
+  (:items (peek (:history state))))

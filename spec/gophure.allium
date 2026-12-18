@@ -78,6 +78,8 @@ value MenuItem {
     selector: String
     host: String
     port: Integer
+    tls: Boolean                -- fetched over TLS (gophers://)
+    mirror_of: ItemType?        -- for a mirror, the type of the item before it
 }
 
 ------------------------------------------------------------
@@ -87,12 +89,15 @@ value MenuItem {
 enum ItemType {
     menu | text | search | html | gif | image | binary
     | binhex | dos | uuencoded | sound | document | movie
+    | telnet | tn3270 | cso | mirror
     | info | error | other
 }
 
 enum Notice {
     search_needs_words | external_url | file_saved | file_exists
-    | unsupported_type | nothing_to_go_back_to
+    | unsupported_type | nothing_to_go_back_to | session_command
+    | url_shown | nothing_open | bookmarked | already_bookmarked
+    | no_bookmarks
 }
 
 ------------------------------------------------------------
@@ -141,8 +146,17 @@ entity Session {
 -- A menu the user opened. `previous` is the menu "back" returns to.
 entity MenuVisit {
     session: Session
+    item: MenuItem?             -- what opened it; none for the bookmarks menu
+    words: String?              -- the search words, for a search
     items: List<MenuItem>
     previous: MenuVisit?
+}
+
+-- A menu the user keeps for later, across sessions.
+entity Bookmark {
+    user: User
+    url: String
+    title: String
 }
 
 -- Something the browser tells the user, other than a menu or a document.
@@ -336,7 +350,12 @@ rule OpenStart {
 rule EnterUrl {
     when: UrlEntered(session, url)
     requires: session.status = browsing
-    ensures: ItemChosen(session: session, item: item_at(url))
+    ensures: ItemChosen(session: session, item: item_at(url), words: words_at(url))
+
+    @guidance
+        -- item_at reads gopher:// and gophers:// URLs (RFC 4266), the latter
+        -- marking the item tls; an IPv6 host is written in brackets.
+        -- words_at is what follows %09 in the selector, if anything.
 }
 
 rule OpenMenu {
@@ -346,10 +365,108 @@ rule OpenMenu {
     ensures:
         let visit = MenuVisit.created(
             session: session,
+            item: item,
+            words: words,
             items: fetch_menu(item, words),
             previous: session.current
         )
         session.current = visit
+
+    @guidance
+        -- A menu line cannot say whether its server speaks TLS. When item
+        -- was fetched over TLS, the menu's items on the same host and port
+        -- are marked tls; others are not. A mirror item takes the type of
+        -- the item before it as mirror_of. A line without a tab reads as
+        -- info text, so a broken menu offers no links that lead nowhere.
+}
+
+rule OpenMirror {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type = mirror and item.mirror_of != null
+    ensures: ItemChosen(session: session, item: item with type = item.mirror_of, words: words)
+
+    @guidance
+        -- A "+" item is another server for the item before it.
+}
+
+rule ShowSessionCommand {
+    when: ItemChosen(session, item, words?)
+    requires: session.status = browsing
+    requires: item.type in {telnet, tn3270, cso}
+    ensures: Message.created(session: session, about: session_command)
+
+    @guidance
+        -- The browser does not start telnet, tn3270 or CSO sessions. It says
+        -- which command to run with which host and port, and for telnet the
+        -- selector to log in as, if any.
+}
+
+rule Reload {
+    when: ReloadRequested(session)
+    requires: session.status = browsing
+    requires: session.current?.item != null
+    ensures:
+        let visit = MenuVisit.created(
+            session: session,
+            item: session.current.item,
+            words: session.current.words,
+            items: fetch_menu(session.current.item, session.current.words),
+            previous: session.current.previous
+        )
+        session.current = visit
+}
+
+rule ShowUrl {
+    when: UrlRequested(session)
+    requires: session.status = browsing
+    ensures: Message.created(
+        session: session,
+        about: if session.current?.item != null: url_shown else: nothing_open
+    )
+
+    @guidance
+        -- The URL is the current menu's item as a gopher:// or gophers:// URL,
+        -- with search words after %09.
+}
+
+rule AddBookmark {
+    when: BookmarkRequested(session)
+    requires: session.status = browsing
+    requires: session.current?.item != null
+    let url = url_of(session.current.item, session.current.words)
+    requires: not exists Bookmark{user: session.user, url: url}
+    ensures: Bookmark.created(user: session.user, url: url, title: session.current.item.display ?? url)
+    ensures: Message.created(session: session, about: bookmarked)
+
+    @guidance
+        -- Bookmarks are kept in ~/.gophure-bookmarks, one per line: the URL,
+        -- a tab and the title.
+}
+
+rule AlreadyBookmarked {
+    when: BookmarkRequested(session)
+    requires: session.status = browsing
+    requires: exists Bookmark{user: session.user, url: url_of(session.current.item, session.current.words)}
+    ensures: Message.created(session: session, about: already_bookmarked)
+}
+
+rule ShowBookmarks {
+    when: BookmarksRequested(session)
+    requires: session.status = browsing
+    let bookmarks = Bookmarks where user = session.user
+    ensures:
+        if bookmarks.count = 0:
+            Message.created(session: session, about: no_bookmarks)
+        else:
+            let visit = MenuVisit.created(
+                session: session,
+                item: null,
+                words: null,
+                items: bookmarks_menu(bookmarks),
+                previous: session.current
+            )
+            session.current = visit
 }
 
 rule SearchNeedsWords {
@@ -364,6 +481,12 @@ rule ShowText {
     requires: session.status = browsing
     requires: item.type = text or (item.type = html and not is_url(item))
     ensures: TextShown(session: session, text: fetch_text(item))
+
+    @guidance
+        -- On a terminal, text goes through $PAGER (default "less -FX");
+        -- otherwise, or when the pager cannot run, it prints. fetch_text
+        -- drops a final "." line and undoes RFC 1436 ".." escaping when the
+        -- server sent one.
 }
 
 rule ShowExternalUrl {
@@ -395,10 +518,37 @@ rule RefuseOverwrite {
     ensures: Message.created(session: session, about: file_exists)
 }
 
+rule SaveItem {
+    when: SaveRequested(session, item, name?, overwrite)
+    requires: session.status = browsing
+    let target = name ?? file_name(item)
+    requires: overwrite or not exists DownloadedFile{name: target}
+    ensures:
+        if exists DownloadedFile{name: target}:
+            DownloadedFile{name: target}.item = item
+        else:
+            DownloadedFile.created(name: target, item: item)
+    ensures: Message.created(session: session, about: file_saved)
+
+    @guidance
+        -- Saves any item, a menu or text included, as the bytes the server
+        -- sends. Only an explicit overwrite replaces a file.
+}
+
+rule RefuseSaveOverwrite {
+    when: SaveRequested(session, item, name?, overwrite)
+    requires: session.status = browsing
+    requires: not overwrite
+    requires: exists DownloadedFile{name: name ?? file_name(item)}
+    ensures: Message.created(session: session, about: file_exists)
+}
+
 rule RejectUnsupportedItem {
     when: ItemChosen(session, item, words?)
     requires: session.status = browsing
-    requires: item.type in {info, error, other}
+    requires:
+        item.type in {info, error, other}
+        or (item.type = mirror and item.mirror_of = null)
     ensures: Message.created(session: session, about: unsupported_type)
 }
 
@@ -442,7 +592,8 @@ rule FetchOnce {
 -- Invariants
 ------------------------------------------------------------
 
-invariant DownloadsNeverOverwrite {
+-- One file per name: saving over a file replaces it, and only when asked.
+invariant DownloadNamesAreUnique {
     for a in DownloadedFiles:
         for b in DownloadedFiles:
             a != b implies a.name != b.name
@@ -482,7 +633,17 @@ surface Browser {
         ItemChosen(session, item, words?)
         UrlEntered(session, url)
         BackRequested(session)
+        ReloadRequested(session)
+        UrlRequested(session)
+        BookmarkRequested(session)
+        BookmarksRequested(session)
+        SaveRequested(session, item, name?, overwrite)
         QuitRequested(session)
+
+    @guarantee TlsIsVerified
+        -- A gophers:// fetch checks the server's certificate against the
+        -- trusted CAs and the host name, and fails rather than fall back to
+        -- plain Gopher.
 
     @guarantee FailedFetchesKeepTheSession
         -- A fetch that fails, such as a refused connection, is reported and

@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file. This change
 
 ## [Unreleased]
 ### Added
+- Client: `gophers://` URLs over TLS with certificate and host name checks; IPv6 hosts in brackets.
+- Browser: `$PAGER` for text, bookmarks (`a`, `m`), reload (`r`), the current URL (`u`), and `s`/`s!` to save any item under a chosen name.
+- Browser: telnet, tn3270 and CSO items say which command to run; `+` mirror items open as the item before them.
 - Server: generated listings end with a search item for the directory.
 - Server: a `URL:` selector gets an HTML page redirecting to the URL, for clients that cannot follow it themselves.
 - Server: `--max-typos n` sets how fuzzy searches are.
@@ -27,6 +30,7 @@ All notable changes to this project will be documented in this file. This change
 - Server: a request line over 1 KiB is refused instead of cut short.
 
 ### Fixed
+- Client: a menu line without a tab reads as info text instead of a link that crashed the browser.
 - Server: a Gopher+ request (`\t+`, `\t!`, `\t$`) to a directory gets its menu instead of a search matching every file.
 - Server: a file whose name holds a tab or line break no longer breaks its directory's menu.
 - Client: text ending in a `.` line has `..`-escaped lines restored.

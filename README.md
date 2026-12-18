@@ -29,12 +29,12 @@ A directory with a `gophermap` file serves that file as its menu instead of a li
     0*.txt	
     ?*	
 
-Fetch a URL. Menus print one item per line with its URL; text and binary go to stdout.
+Fetch a URL. `gophers://` URLs talk TLS, checking the server's certificate, and IPv6 hosts go in brackets (`gopher://[::1]/`). Menus print one item per line with its URL; text and binary go to stdout.
 
     $ clojure -M -m gophure.core get gopher://localhost:7070/1/
     $ clojure -M -m gophure.core get gopher://localhost:7070/9/logo.png > logo.png
 
-Browse interactively. Menu links are numbered: type a number to open one, `b` to go back, `?` for help, `q` to quit. Text prints to the screen; other files are saved to the current directory.
+Browse interactively. Menu links are numbered: type a number to open one, `b` to go back, `?` for help, `q` to quit. Text shows through `$PAGER` (default `less -FX`) on a terminal; other files are saved to the current directory. `s <n> [name]` saves any item under a name of your choosing, and `s! <n> [name]` replaces a file already there. `r` reloads the menu, `u` shows its URL, `a` bookmarks it and `m` lists bookmarks (kept in `~/.gophure-bookmarks`). Telnet, tn3270 and CSO items say which command to run; `+` items open as the item they mirror. Items on the same server as a `gophers://` menu are fetched over TLS too.
 
     $ clojure -M -m gophure.core browse gopher://localhost:7070/
 
