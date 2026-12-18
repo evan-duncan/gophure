@@ -1,5 +1,5 @@
 (ns gophure.client
-  "A Gopher client."
+  "A Gopher client for the JVM. See client.cljs for Node."
   (:require [clojure.java.io :as io]
             [gophure.gopher :as gopher])
   (:import (java.io ByteArrayOutputStream)
